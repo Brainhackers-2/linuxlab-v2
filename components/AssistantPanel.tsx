@@ -247,7 +247,9 @@ export default function AssistantPanel({
 
   const quickPrompts = [
     ...(context.lastError
-      ? [`Pourquoi ma commande "${context.lastCommand}" a renvoyé l'erreur : ${context.lastError} ?`]
+      ? [
+          `Pourquoi ma commande "${context.lastCommand}" a renvoyé l'erreur "${context.lastError}" ? Corrige-la et donne-moi un exercice corrigé similaire.`,
+        ]
       : []),
     ...(context.dailyDifficulty
       ? [
@@ -257,8 +259,9 @@ export default function AssistantPanel({
     ...(context.activeExercisePrompt
       ? [`Aide-moi pas à pas sur cet exercice : ${context.activeExercisePrompt}`]
       : []),
-    'Explique-moi une commande avec des exemples concrets (chmod, find, grep ou usermod)',
-    'Propose-moi un nouvel exercice type examen sur les permissions ou les utilisateurs',
+    'Explique-moi simplement la commande grep avec des exemples courts et un exercice corrigé',
+    'Explique-moi chmod et les permissions avec un exemple d’exercice corrigé',
+    'Propose-moi un exercice corrigé type examen sur find ou les utilisateurs',
   ];
 
   return (
