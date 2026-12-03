@@ -1,0 +1,233 @@
+export interface ExamQuestion {
+  id: string;
+  topic: 'Permissions' | 'Utilisateurs' | 'Commandes' | 'Recherche & Regex' | 'Noyau & Inodes' | 'Processus & Boot';
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export const EXAM_QUESTIONS: ExamQuestion[] = [
+  {
+    id: 'q1',
+    topic: 'Utilisateurs',
+    question: 'Que se passe-t-il si l’on passe un mot de passe en clair à l’option -p de useradd (ex: useradd -p azerty alice) ?',
+    options: [
+      'useradd chiffre automatiquement "azerty" dans /etc/shadow',
+      'La chaîne "azerty" est stockée non chiffrée dans /etc/shadow et l’utilisateur ne pourra pas se connecter',
+      'useradd refuse de créer le compte avec une erreur de syntaxe',
+      'Le mot de passe est demandé une seconde fois pour confirmation',
+    ],
+    correctIndex: 1,
+    explanation:
+      'Piège classique de l’Exercice 2 (slide 65) : useradd -p attend un condensat déjà chiffré par crypt(3). Il faut utiliser la commande passwd après création.',
+  },
+  {
+    id: 'q2',
+    topic: 'Utilisateurs',
+    question: 'Dans /etc/passwd, que signifie un champ mot de passe (2e champ) totalement vide (ex: TRI::1004:1004::/home/TRI:/bin/bash) ?',
+    options: [
+      'Le compte est verrouillé définitivement',
+      'Le mot de passe est stocké dans /etc/shadow',
+      'L’utilisateur n’a aucun mot de passe et peut se connecter sans en saisir (résultat de passwd -d)',
+      'L’utilisateur est bloqué pour les connexions SSH uniquement',
+    ],
+    correctIndex: 2,
+    explanation:
+      'x = chiffré dans /etc/shadow, * ou ! = verrouillé/système, !! = pas encore défini, et vide = aucun mot de passe requis (passwd -d).',
+  },
+  {
+    id: 'q3',
+    topic: 'Permissions',
+    question: 'Quelle commande attribue exactement les droits drwx---r-x au répertoire liage2 ?',
+    options: ['chmod 750 liage2', 'chmod 705 liage2', 'chmod 745 liage2', 'chmod 605 liage2'],
+    correctIndex: 1,
+    explanation: 'u: rwx = 4+2+1 = 7 ; g: --- = 0 ; o: r-x = 4+0+1 = 5 → 705 (Slide 67).',
+  },
+  {
+    id: 'q4',
+    topic: 'Permissions',
+    question: 'Quel droit minimal est indispensable pour entrer dans un répertoire avec la commande cd ?',
+    options: ['r (lecture)', 'w (écriture)', 'x (exécution / traversée)', 't (sticky bit)'],
+    correctIndex: 2,
+    explanation: 'Sur un répertoire, r permet seulement de lister les noms ; x permet de traverser (cd) et d’accéder aux inodes.',
+  },
+  {
+    id: 'q5',
+    topic: 'Permissions',
+    question: 'Pourquoi /tmp possède-t-il les droits 1777 (drwxrwxrwt) ?',
+    options: [
+      'Pour chiffrer automatiquement les fichiers temporaires',
+      'Grâce au Sticky Bit (1000), tous peuvent écrire dans /tmp mais seul le propriétaire d’un fichier peut le supprimer',
+      'Pour donner les privilèges root à tous les scripts lancés dans /tmp',
+      'Pour empêcher toute lecture des fichiers par d’autres utilisateurs',
+    ],
+    correctIndex: 1,
+    explanation: 'Le Sticky Bit (1000, lettre t) protège les fichiers contre la suppression par un autre utilisateur dans un dossier partagé.',
+  },
+  {
+    id: 'q6',
+    topic: 'Permissions',
+    question: 'Avec un umask de 022, quels seront les droits par défaut d’un nouveau fichier créé avec touch ?',
+    options: ['755', '666', '644', '600'],
+    correctIndex: 2,
+    explanation: 'Les fichiers démarrent à 666 (pas de droit x par défaut) : 666 - 022 = 644 (rw-r--r--). Les dossiers font 777 - 022 = 755.',
+  },
+  {
+    id: 'q7',
+    topic: 'Commandes',
+    question: 'Quelle combinaison permet d’afficher uniquement les lignes 9 à 18 d’un fichier tuto.txt ?',
+    options: [
+      'head -n 9 tuto.txt | tail -n 18',
+      'head -n 18 tuto.txt | tail -n 10',
+      'tail -n 18 tuto.txt | head -n 9',
+      'cat -n 9..18 tuto.txt',
+    ],
+    correctIndex: 1,
+    explanation: 'head -n 18 garde les lignes 1 à 18, puis tail -n 10 prend les 10 dernières lignes (9 à 18 inclusive).',
+  },
+  {
+    id: 'q8',
+    topic: 'Commandes',
+    question: 'Dans le dossier contenant Ita1, ita1, Ita2, ita2, ita, Ita, itaadarissa, istaadarissa, que retourne ls [Ii]ta? ?',
+    options: [
+      'Ita, ita',
+      'Ita1, Ita2, ita1, ita2',
+      'Ita1, ita1, Ita2, ita2, ita, Ita',
+      'itaadarissa, istaadarissa',
+    ],
+    correctIndex: 1,
+    explanation: '[Ii] correspond à I ou i, suivi de ta, suivi d’un unique caractère (?) : seuls les 4 noms à 4 caractères correspondent.',
+  },
+  {
+    id: 'q9',
+    topic: 'Recherche & Regex',
+    question: 'Dans grep, quelle expression régulière correspond à une ligne totalement vide ?',
+    options: ['.*', '^$', '[^a-z]', '\\n'],
+    correctIndex: 1,
+    explanation: '^ marque le début de ligne et $ marque immédiatement la fin de ligne : ^$ capture donc les lignes vides.',
+  },
+  {
+    id: 'q10',
+    topic: 'Recherche & Regex',
+    question: 'Quelle option de grep affiche les lignes qui NE contiennent PAS le motif recherché ?',
+    options: ['-i', '-c', '-v', '-x'],
+    correctIndex: 2,
+    explanation: 'grep -v (invert-match) sélectionne toutes les lignes ne correspondant pas au motif.',
+  },
+  {
+    id: 'q11',
+    topic: 'Recherche & Regex',
+    question: 'Que signifie le joker 2>/dev/null ajouté à la fin d’une commande find / ... ?',
+    options: [
+      'Double la vitesse de recherche de find',
+      'Redirige les messages d’erreur (flux 2) vers le périphérique poubelle pour ne pas polluer l’affichage',
+      'Limite la recherche à une profondeur de 2 niveaux',
+      'Enregistre les résultats dans un fichier nommé null',
+    ],
+    correctIndex: 1,
+    explanation: 'Le descripteur 2 est stderr (erreurs comme "Permission denied") ; /dev/null jette tout ce qu’on y écrit.',
+  },
+  {
+    id: 'q12',
+    topic: 'Utilisateurs',
+    question: 'Quelle commande ajoute l’utilisateur user2 au groupe secondaire group2 SANS lui retirer son groupe group1 déjà attribué ?',
+    options: [
+      'usermod -G group2 user2',
+      'usermod -aG group2 user2',
+      'groupadd -u user2 group2',
+      'chown user2:group2',
+    ],
+    correctIndex: 1,
+    explanation: 'usermod -G sans -a remplace la liste des groupes secondaires ! L’option -a (append) est cruciale.',
+  },
+  {
+    id: 'q13',
+    topic: 'Noyau & Inodes',
+    question: 'Combien de pointeurs d’adresses de blocs contient un inode classique (cours ext2) ?',
+    options: [
+      '10 directs uniquement',
+      '12 pointeurs au total',
+      '13 pointeurs : 10 directs, 1 simple indirect, 1 double indirect, 1 triple indirect',
+      '16 pointeurs directs',
+    ],
+    correctIndex: 2,
+    explanation: 'Avec 10 directs + 1 simple + 1 double + 1 triple indirect (13 pointeurs) et des blocs de 1 Ko, la taille max est ~16 Go.',
+  },
+  {
+    id: 'q14',
+    topic: 'Noyau & Inodes',
+    question: 'Quelle affirmation est VRAIE concernant un lien physique (ln fichier lien) ?',
+    options: [
+      'Il possède un numéro d’inode différent du fichier original',
+      'Il devient cassé si on supprime le nom d’origine',
+      'Il partage le même numéro d’inode que l’original et les données restent accessibles tant qu’il reste au moins 1 lien',
+      'Il fonctionne entre deux partitions différentes et sur des répertoires',
+    ],
+    correctIndex: 2,
+    explanation: 'Un lien physique est une seconde entrée de répertoire pointant vers le même inode sur la même partition.',
+  },
+  {
+    id: 'q15',
+    topic: 'Noyau & Inodes',
+    question: 'Dans /dev, comment nomme-t-on le 1er lecteur logique de la partition étendue sur le 1er disque SATA ?',
+    options: ['/dev/sda1', '/dev/sda4', '/dev/sda5', '/dev/hda0'],
+    correctIndex: 2,
+    explanation: 'Les numéros 1 à 4 sont réservés aux partitions primaires/étendue ; les lecteurs logiques commencent toujours à 5 (sda5).',
+  },
+  {
+    id: 'q16',
+    topic: 'Processus & Boot',
+    question: 'Quel est le rôle du signal 9 (SIGKILL) comparé au signal 15 (SIGTERM) ?',
+    options: [
+      'SIGKILL demande poliment au processus de sauvegarder et quitter',
+      'SIGKILL force l’arrêt immédiat par le noyau et ne peut être ni intercepté ni ignoré',
+      'SIGTERM est plus brutal que SIGKILL',
+      'SIGKILL recharge uniquement le fichier de configuration',
+    ],
+    correctIndex: 1,
+    explanation: 'kill sans option envoie SIGTERM (15) ; kill -9 envoie SIGKILL (9) qui tue instantanément le processus.',
+  },
+  {
+    id: 'q17',
+    topic: 'Processus & Boot',
+    question: 'Que retourne l’appel système fork() dans le processus FILS et dans le processus PÈRE ?',
+    options: [
+      'Le PID du père dans le fils, et 0 dans le père',
+      '0 dans le fils, et le PID du fils dans le père',
+      '1 dans les deux processus',
+      '-1 en cas de succès',
+    ],
+    correctIndex: 1,
+    explanation: 'fork() retourne 0 au nouveau processus fils et le PID du fils au père (ou -1 en cas d’échec).',
+  },
+  {
+    id: 'q18',
+    topic: 'Processus & Boot',
+    question: 'À quel niveau d’exécution (Runlevel SysVinit) correspond le mode multi-utilisateurs avec interface graphique ?',
+    options: ['Runlevel 0', 'Runlevel 1', 'Runlevel 3', 'Runlevel 5'],
+    correctIndex: 3,
+    explanation: '0 = arrêt, 1 = mono-utilisateur, 3 = multi-utilisateur texte, 5 = multi-utilisateur graphique X11, 6 = redémarrage.',
+  },
+  {
+    id: 'q19',
+    topic: 'Commandes',
+    question: 'Quelle section du manuel (man) documente les appels système du noyau comme fork() ?',
+    options: ['Section 1', 'Section 2', 'Section 5', 'Section 8'],
+    correctIndex: 1,
+    explanation: 'Section 1 = commandes utilisateur, 2 = appels système (fork, open), 5 = formats de fichiers (/etc/passwd), 8 = commandes root.',
+  },
+  {
+    id: 'q20',
+    topic: 'Commandes',
+    question: 'Comment décompresser puis extraire une archive nommée karim.tar.gz en une seule commande tar ?',
+    options: [
+      'tar -cvf karim.tar.gz',
+      'tar -xzvf karim.tar.gz',
+      'tar -tzf karim.tar.gz',
+      'gunzip -c karim.tar.gz',
+    ],
+    correctIndex: 1,
+    explanation: '-x (extraire), -z (décompresser via gzip), -v (verbeux), -f (fichier archive).',
+  },
+];
