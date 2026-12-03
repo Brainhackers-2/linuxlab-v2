@@ -385,6 +385,47 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
     return () => clearInterval(interval);
   }, [user, schemaMissing, verifyUsageFromSupabase]);
 
+  // Supabase Realtime: instant profile status & notifications updates
+  useEffect(() => {
+    if (!user || schemaMissing) return;
+    const supabase = getSupabaseClient();
+    const uid = user.id;
+
+    const channel = supabase
+      .channel(`linuxlab-user-${uid}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${uid}`,
+        },
+        () => {
+          void fetchMyNotifications(uid)
+            .then((rows) => setNotifications(rows))
+            .catch(() => {});
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'profiles',
+          filter: `id=eq.${uid}`,
+        },
+        () => {
+          void loadUserContext(user);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [user, schemaMissing, loadUserContext]);
+
   const signIn = useCallback(
     async (email: string, password: string) => {
       setAuthBusy(true);

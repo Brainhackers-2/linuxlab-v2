@@ -276,12 +276,15 @@ function parseMinutesOfDay(hhmm: string, fallbackMinutes: number): number {
 
 export function isWithinDailySchedule(
   settings: AppAccessSettings,
-  now = new Date()
+  now = new Date(),
+  overrideHhmm?: string
 ): { allowed: boolean; reason: 'ok' | 'before_start' | 'after_end' } {
   if (!settings.schedule_enabled) {
     return { allowed: true, reason: 'ok' };
   }
-  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const nowMin = overrideHhmm
+    ? parseMinutesOfDay(overrideHhmm, now.getHours() * 60 + now.getMinutes())
+    : now.getHours() * 60 + now.getMinutes();
   const startMin = parseMinutesOfDay(settings.allowed_start_time, 8 * 60);
   const endMin = parseMinutesOfDay(settings.allowed_end_time, 22 * 60);
 
@@ -825,6 +828,31 @@ export async function saveAppAccessSettings(params: {
   const saved = sanitizeAppSettings(data as Partial<AppAccessSettings>);
   writeCachedAppAccessSettings(saved);
   return { settings: saved, savedToDb: true };
+}
+
+export async function fetchServerTimeInfo(): Promise<{
+  serverDate: string;
+  serverHhmm: string;
+} | null> {
+  try {
+    const supabase = getSupabaseClient();
+    const { data, error } = await supabase.rpc('get_server_time_info');
+    if (error || !data) return null;
+    const row = Array.isArray(data) ? data[0] : data;
+    if (
+      row &&
+      typeof row.server_date === 'string' &&
+      typeof row.server_hhmm === 'string'
+    ) {
+      return {
+        serverDate: row.server_date,
+        serverHhmm: row.server_hhmm,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function syncMyDailyUsage(

@@ -983,9 +983,30 @@ export default function LinuxTerminal({
                     </pre>
                   )}
                   {entry.error && (
-                    <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[12.5px] text-rose-400">
-                      {entry.error}
-                    </pre>
+                    <div className="mt-1 space-y-1.5">
+                      <pre className="whitespace-pre-wrap break-words font-mono text-[12.5px] text-rose-400">
+                        {entry.error}
+                      </pre>
+                      {onAskLia && !isAuthLine && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAskLia(
+                              `J'ai tapé "${entry.command}" et j'ai eu l'erreur : "${entry.error}". Explique-moi pourquoi, donne la commande corrigée et un exercice corrigé similaire.`,
+                              {
+                                title: 'Correction erreur Terminal',
+                                prompt: entry.command,
+                              }
+                            );
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-rose-500/30 bg-rose-950/50 px-2.5 py-1 font-sans text-[11px] font-medium text-rose-200 transition-colors hover:border-sky-400/60 hover:bg-sky-950/60 hover:text-sky-200"
+                        >
+                          <Sparkles className="h-3 w-3 text-sky-400" />
+                          <span>Corriger avec Lia</span>
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               );

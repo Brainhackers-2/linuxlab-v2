@@ -8,6 +8,7 @@ import React, {
   useRef,
   useSyncExternalStore,
 } from 'react';
+import dynamic from 'next/dynamic';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowRight, BookOpen, Terminal as TerminalIcon, CheckSquare, Sparkles, GraduationCap, Lock, Monitor } from 'lucide-react';
 import TopNav, { AppTab } from '@/components/TopNav';
@@ -17,23 +18,25 @@ import UserStatsBar from '@/components/UserStatsBar';
 import CourseReader from '@/components/CourseReader';
 import ExercisesWorkbench from '@/components/ExercisesWorkbench';
 import CommandAtlas from '@/components/CommandAtlas';
-import SimulatorsView, { SimulatorLabTab } from '@/components/SimulatorsView';
-import UbuntuDesktop from '@/components/ubuntu/UbuntuDesktop';
-import { UbuntuAppId } from '@/components/ubuntu/types';
+import type { SimulatorLabTab } from '@/components/SimulatorsView';
+import type { UbuntuAppId } from '@/components/ubuntu/types';
 import CommandPaletteModal from '@/components/CommandPaletteModal';
 import ToastStack, { AppToastItem } from '@/components/ToastStack';
-import ExamModal from '@/components/ExamModal';
 import BadgesModal from '@/components/BadgesModal';
-import DuelModal from '@/components/DuelModal';
 import SessionSummaryModal, { SessionSummaryData } from '@/components/SessionSummaryModal';
 import SettingsModal from '@/components/SettingsModal';
 import ExpressQuizCard from '@/components/ExpressQuizCard';
 import OfflineIndicator from '@/components/OfflineIndicator';
 import LearningSpotlight from '@/components/LearningSpotlight';
 import MembershipGateModal from '@/components/MembershipGateModal';
-import MemberLeaderboardView from '@/components/MemberLeaderboardView';
-import AdminDashboardView from '@/components/AdminDashboardView';
 import { useAuth } from '@/components/AuthProvider';
+
+const SimulatorsView = dynamic(() => import('@/components/SimulatorsView'), { ssr: false });
+const UbuntuDesktop = dynamic(() => import('@/components/ubuntu/UbuntuDesktop'), { ssr: false });
+const ExamModal = dynamic(() => import('@/components/ExamModal'), { ssr: false });
+const DuelModal = dynamic(() => import('@/components/DuelModal'), { ssr: false });
+const MemberLeaderboardView = dynamic(() => import('@/components/MemberLeaderboardView'), { ssr: false });
+const AdminDashboardView = dynamic(() => import('@/components/AdminDashboardView'), { ssr: false });
 import AssistantPanel, {
   AssistantContext,
   AssistantMessage,
@@ -181,7 +184,36 @@ export default function HomePage() {
   const [trainingMode, setTrainingMode] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sessionSummary, setSessionSummary] = useState<SessionSummaryData | null>(null);
-  const [liaMessages, setLiaMessages] = useState<AssistantMessage[]>([INITIAL_LIA_WELCOME]);
+  const [liaMessages, setLiaMessages] = useState<AssistantMessage[]>(() => {
+    if (typeof window === 'undefined') return [INITIAL_LIA_WELCOME];
+    try {
+      const raw = window.localStorage.getItem('linuxlab-lia-history');
+      if (!raw) return [INITIAL_LIA_WELCOME];
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed) || parsed.length === 0) return [INITIAL_LIA_WELCOME];
+      const valid = parsed.filter(
+        (m): m is AssistantMessage =>
+          Boolean(m) &&
+          typeof m === 'object' &&
+          typeof (m as AssistantMessage).id === 'string' &&
+          ((m as AssistantMessage).role === 'user' || (m as AssistantMessage).role === 'assistant') &&
+          typeof (m as AssistantMessage).content === 'string'
+      );
+      return valid.length > 0 ? valid.slice(-30) : [INITIAL_LIA_WELCOME];
+    } catch {
+      return [INITIAL_LIA_WELCOME];
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'linuxlab-lia-history',
+        JSON.stringify(liaMessages.slice(-30))
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [liaMessages]);
   const [liaLoading, setLiaLoading] = useState(false);
   const [liaError, setLiaError] = useState<string | null>(null);
   const [liaExerciseMeta, setLiaExerciseMeta] = useState<{ title?: string; prompt?: string }>({});
@@ -1552,6 +1584,11 @@ export default function HomePage() {
         onResetChat={() => {
           setLiaMessages([INITIAL_LIA_WELCOME]);
           setLiaError(null);
+          try {
+            window.localStorage.removeItem('linuxlab-lia-history');
+          } catch {
+            // ignore
+          }
         }}
         onRunInTerminal={handleRunFromLia}
       />

@@ -642,6 +642,22 @@ begin
 end;
 $$;
 
+-- 15c. RPC Heure & date serveur (empêche le contournement via l'horloge du PC)
+create or replace function public.get_server_time_info()
+returns table (
+  server_date text,
+  server_hhmm text
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    to_char(now() at time zone 'UTC', 'YYYY-MM-DD') as server_date,
+    to_char(now() at time zone 'UTC', 'HH24:MI') as server_hhmm;
+$$;
+
 -- ============================================================================
 -- 16. ROW LEVEL SECURITY (RLS)
 -- ============================================================================
@@ -781,6 +797,7 @@ grant execute on function public.get_member_rankings() to authenticated;
 grant execute on function public.admin_get_members_overview() to authenticated;
 grant execute on function public.increment_my_daily_usage(text, integer) to authenticated;
 grant execute on function public.admin_reset_member_daily_usage(uuid) to authenticated;
+grant execute on function public.get_server_time_info() to anon, authenticated;
 
 -- ============================================================================
 -- 17. RATTRAPAGE UTILISATEURS EXISTANTS & PROMOTION ADMIN

@@ -6,6 +6,7 @@ import {
   type AppAccessSettings,
   DEFAULT_APP_ACCESS_SETTINGS,
   fetchAppAccessSettings,
+  fetchServerTimeInfo,
   formatDurationCompactHms,
   getLocalDateKey,
   getSupabaseClient,
@@ -191,7 +192,8 @@ export function useUsageTimer(options: UseUsageTimerOptions = {}): UseUsageTimer
       membershipStatus: string | undefined,
       dbUsageDate: string | undefined,
       dbUsageSeconds: number | undefined,
-      settings: AppAccessSettings
+      settings: AppAccessSettings,
+      serverTime?: { serverDate: string; serverHhmm: string } | null
     ): { lockout: DailyLockoutReason | null; usedToday: number } => {
       const userIsAdmin = role === 'admin';
       const userIsApproved = membershipStatus === 'approved' || role === 'admin';
@@ -200,7 +202,7 @@ export function useUsageTimer(options: UseUsageTimerOptions = {}): UseUsageTimer
         return { lockout: null, usedToday: 0 };
       }
 
-      const todayKey = getLocalDateKey();
+      const todayKey = serverTime?.serverDate || getLocalDateKey();
       const dbReset = dbUsageDate === '' && (dbUsageSeconds ?? 0) === 0;
       if (dbReset) {
         writeLocalDailyUsage(uid, todayKey, 0);
@@ -211,7 +213,7 @@ export function useUsageTimer(options: UseUsageTimerOptions = {}): UseUsageTimer
       const usedToday = Math.max(dbUsed, localUsed);
       writeLocalDailyUsage(uid, todayKey, usedToday);
 
-      const sched = isWithinDailySchedule(settings);
+      const sched = isWithinDailySchedule(settings, new Date(), serverTime?.serverHhmm);
       if (!sched.allowed) {
         return {
           lockout: {
@@ -247,9 +249,12 @@ export function useUsageTimer(options: UseUsageTimerOptions = {}): UseUsageTimer
       targetProfile: MemberProfile | null,
       overrideSettings?: AppAccessSettings
     ) => {
-      const settings =
-        overrideSettings ??
-        (await fetchAppAccessSettings().catch(() => readCachedAppAccessSettings()));
+      const [settings, serverTime] = await Promise.all([
+        overrideSettings
+          ? Promise.resolve(overrideSettings)
+          : fetchAppAccessSettings().catch(() => readCachedAppAccessSettings()),
+        fetchServerTimeInfo().catch(() => null),
+      ]);
       setAppSettings(settings);
 
       let dbDate = targetProfile?.daily_usage_date;
@@ -289,10 +294,11 @@ export function useUsageTimer(options: UseUsageTimerOptions = {}): UseUsageTimer
         status,
         dbDate,
         dbSeconds,
-        settings
+        settings,
+        serverTime
       );
 
-      const todayKey = getLocalDateKey();
+      const todayKey = serverTime?.serverDate || getLocalDateKey();
       if (lockout) {
         lockoutTriggeredRef.current = true;
         setDailyLockout(lockout);
