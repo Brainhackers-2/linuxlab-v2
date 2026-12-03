@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import supabaseConfig from '../../../../supabase-config.json';
+import supabaseConfig from '@/supabase-config.json';
 import {
   deriveDefaultExpectedCommand,
   type CompetitionTheme,

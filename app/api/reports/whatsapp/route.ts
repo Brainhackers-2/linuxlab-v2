@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import supabaseConfig from '../../../../supabase-config.json';
+import supabaseConfig from '@/supabase-config.json';
 
 const SUPABASE_URL =
   process.env.NEXT_PUBLIC_SUPABASE_URL || supabaseConfig.url;

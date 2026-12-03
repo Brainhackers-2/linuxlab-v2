@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import supabaseConfig from '../../../../../supabase-config.json';
+import supabaseConfig from '@/supabase-config.json';
 import type { DuelFormat } from '@/app/api/duel/route';
 
 const SUPABASE_URL =
