@@ -13,7 +13,7 @@ const SUPABASE_ANON_KEY =
 export const ADMIN_EMAIL = (
   process.env.NEXT_PUBLIC_ADMIN_EMAIL ||
   supabaseConfig.adminEmail ||
-  'commerceligne7@gmail.com'
+  'admin@linuxlab.sn'
 ).toLowerCase();
 
 let clientInstance: SupabaseClient | null = null;

@@ -220,12 +220,12 @@ create table if not exists public.app_settings (
   schedule_enabled boolean not null default false,
   allowed_start_time text not null default '08:00' check (allowed_start_time ~ '^\d{2}:\d{2}$'),
   allowed_end_time text not null default '22:00' check (allowed_end_time ~ '^\d{2}:\d{2}$'),
-  admin_email text not null default 'commerceligne7@gmail.com',
+  admin_email text not null default 'admin@linuxlab.sn',
   updated_by uuid references auth.users(id) on delete set null,
   updated_at timestamptz not null default now()
 );
 
-alter table public.app_settings add column if not exists admin_email text not null default 'commerceligne7@gmail.com';
+alter table public.app_settings add column if not exists admin_email text not null default 'admin@linuxlab.sn';
 
 drop trigger if exists trg_app_settings_updated_at on public.app_settings;
 create trigger trg_app_settings_updated_at
@@ -320,12 +320,12 @@ begin
     'Etudiant'
   ), 100);
 
-  select lower(coalesce(admin_email, 'commerceligne7@gmail.com'))
+  select lower(coalesce(admin_email, 'admin@linuxlab.sn'))
   into v_admin_email
   from public.app_settings
   where id = 'default';
 
-  v_is_admin := lower(coalesce(new.email, '')) = coalesce(v_admin_email, 'commerceligne7@gmail.com');
+  v_is_admin := lower(coalesce(new.email, '')) = coalesce(v_admin_email, 'admin@linuxlab.sn');
 
   insert into public.profiles (
     id, first_name, last_name, display_name, email, whatsapp_number,
@@ -803,13 +803,13 @@ select
   u.email,
   left(coalesce(nullif(trim(u.raw_user_meta_data->>'whatsapp_number'), ''), ''), 24),
   case when lower(coalesce(u.email, '')) = (
-    select lower(coalesce(admin_email, 'commerceligne7@gmail.com')) from public.app_settings where id = 'default'
+    select lower(coalesce(admin_email, 'admin@linuxlab.sn')) from public.app_settings where id = 'default'
   ) then 'admin' else 'member' end,
   case when lower(coalesce(u.email, '')) = (
-    select lower(coalesce(admin_email, 'commerceligne7@gmail.com')) from public.app_settings where id = 'default'
+    select lower(coalesce(admin_email, 'admin@linuxlab.sn')) from public.app_settings where id = 'default'
   ) then 'approved' else 'pending' end,
   case when lower(coalesce(u.email, '')) = (
-    select lower(coalesce(admin_email, 'commerceligne7@gmail.com')) from public.app_settings where id = 'default'
+    select lower(coalesce(admin_email, 'admin@linuxlab.sn')) from public.app_settings where id = 'default'
   ) then now() else null end
 from auth.users u
 on conflict (id) do update
@@ -817,19 +817,19 @@ set
   email = coalesce(public.profiles.email, excluded.email),
   role = case
     when lower(coalesce(excluded.email, '')) = (
-      select lower(coalesce(admin_email, 'commerceligne7@gmail.com')) from public.app_settings where id = 'default'
+      select lower(coalesce(admin_email, 'admin@linuxlab.sn')) from public.app_settings where id = 'default'
     ) then 'admin'
     else public.profiles.role
   end,
   membership_status = case
     when lower(coalesce(excluded.email, '')) = (
-      select lower(coalesce(admin_email, 'commerceligne7@gmail.com')) from public.app_settings where id = 'default'
+      select lower(coalesce(admin_email, 'admin@linuxlab.sn')) from public.app_settings where id = 'default'
     ) then 'approved'
     else public.profiles.membership_status
   end,
   approved_at = case
     when lower(coalesce(excluded.email, '')) = (
-      select lower(coalesce(admin_email, 'commerceligne7@gmail.com')) from public.app_settings where id = 'default'
+      select lower(coalesce(admin_email, 'admin@linuxlab.sn')) from public.app_settings where id = 'default'
     ) then coalesce(public.profiles.approved_at, now())
     else public.profiles.approved_at
   end;
