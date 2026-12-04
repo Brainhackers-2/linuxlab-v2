@@ -50,18 +50,31 @@ function ensureListeners() {
   if (listenersInitialized || typeof window === 'undefined') return;
   listenersInitialized = true;
 
+  const win = window as unknown as {
+    __linuxlabDeferredPrompt?: BeforeInstallPromptEvent | null;
+  };
   const env = computeEnvironmentFlags();
   clientState = {
     ...clientState,
     ...env,
+    deferredPrompt: win.__linuxlabDeferredPrompt ?? clientState.deferredPrompt,
   };
+
+  window.addEventListener('linuxlab:pwa-ready', () => {
+    updateState({
+      deferredPrompt: win.__linuxlabDeferredPrompt ?? null,
+    });
+  });
 
   window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault();
-    updateState({ deferredPrompt: event as BeforeInstallPromptEvent });
+    const promptEvent = event as BeforeInstallPromptEvent;
+    win.__linuxlabDeferredPrompt = promptEvent;
+    updateState({ deferredPrompt: promptEvent });
   });
 
   window.addEventListener('appinstalled', () => {
+    win.__linuxlabDeferredPrompt = null;
     updateState({ deferredPrompt: null, isStandalone: true });
   });
 

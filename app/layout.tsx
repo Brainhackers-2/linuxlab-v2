@@ -101,6 +101,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <Script id="linuxlab-theme-init" strategy="beforeInteractive">
           {`(function(){try{var t=localStorage.getItem('linuxlab-theme');var d=document.documentElement;if(t==='light'){d.classList.remove('dark');d.style.colorScheme='light';}else{d.classList.add('dark');d.style.colorScheme='dark';}}catch(e){}})();`}
         </Script>
+        <Script id="linuxlab-pwa-capture" strategy="beforeInteractive">
+          {`(function(){try{window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__linuxlabDeferredPrompt=e;window.dispatchEvent(new CustomEvent('linuxlab:pwa-ready'));});window.addEventListener('appinstalled',function(){window.__linuxlabDeferredPrompt=null;});}catch(e){}})();`}
+        </Script>
         <PWARegister />
         <AuthProvider>{children}</AuthProvider>
       </body>
