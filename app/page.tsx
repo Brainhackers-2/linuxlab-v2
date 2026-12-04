@@ -27,6 +27,7 @@ import SessionSummaryModal, { SessionSummaryData } from '@/components/SessionSum
 import SettingsModal from '@/components/SettingsModal';
 import ExpressQuizCard from '@/components/ExpressQuizCard';
 import OfflineIndicator from '@/components/OfflineIndicator';
+import { PWAInstallBanner } from '@/components/PWAInstallButton';
 import LearningSpotlight from '@/components/LearningSpotlight';
 import MembershipGateModal from '@/components/MembershipGateModal';
 import { useAuth } from '@/components/AuthProvider';
@@ -1526,6 +1527,8 @@ export default function HomePage() {
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
       <OfflineIndicator />
+
+      {activeTab !== 'desktop' && <PWAInstallBanner />}
 
       {/* Floating Lia Expert AI Launcher */}
       {activeTab !== 'desktop' && (
