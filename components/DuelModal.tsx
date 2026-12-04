@@ -61,6 +61,7 @@ import type {
 } from '@/app/api/duel/leaderboard/route';
 import {
   getSupabaseAccessToken,
+  getSupabaseClient,
   submitSupabaseLeaderboardScore,
   fetchSupabaseLeaderboard,
 } from '@/lib/supabase';
@@ -416,6 +417,8 @@ export default function DuelModal({
   const [onlineBusy, setOnlineBusy] = useState<boolean>(false);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const [openRooms, setOpenRooms] = useState<DuelRoom[]>([]);
+  const [openRoomsLoading, setOpenRoomsLoading] = useState<boolean>(false);
 
   // Global Meilleurs temps leaderboard state
   const { user: authUser } = useAuth();
@@ -1074,10 +1077,59 @@ export default function DuelModal({
       } catch {
         // ignore transient errors
       }
-    }, 500);
+    }, 5000);
+
+    // Supabase Realtime subscription on duel_rooms for instant updates
+    const supabase = getSupabaseClient();
+    const rtChannel = supabase
+      .channel(`duel-room-${roomCode}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'duel_rooms',
+          filter: `code=eq.${roomCode}`,
+        },
+        (payload) => {
+          const row = payload.new as Record<string, unknown> | undefined;
+          if (!row || typeof row.code !== 'string') return;
+          const syncedRoom: DuelRoom = {
+            code: String(row.code),
+            seed: Number(row.seed || 1),
+            format: (row.format as DuelFormat) || 'quiz',
+            theme: (row.theme as DuelRoom['theme']) || 'toutes',
+            questionCount: Number(row.question_count || 6),
+            timeLimitSec: Number(row.time_limit_sec ?? 90),
+            hostPlayerId: String(row.host_player_id || ''),
+            maxPlayers: Number(row.max_players || 8),
+            autoStartOnJoin: Boolean(row.auto_start_on_join),
+            ...(Array.isArray(row.custom_tasks) && row.custom_tasks.length > 0
+              ? { customTasks: row.custom_tasks as DuelRoom['customTasks'] }
+              : {}),
+            status: (row.status as DuelRoom['status']) || 'waiting',
+            startAtMs:
+              row.start_at_ms !== null && row.start_at_ms !== undefined
+                ? Number(row.start_at_ms)
+                : null,
+            winnerPlayerId:
+              typeof row.winner_player_id === 'string' ? row.winner_player_id : null,
+            finishedOrder: Array.isArray(row.finished_order)
+              ? (row.finished_order as string[])
+              : [],
+            createdAt: row.created_at ? new Date(String(row.created_at)).getTime() : Date.now(),
+            players: Array.isArray(row.players)
+              ? (row.players as DuelRoom['players'])
+              : [],
+          };
+          applySyncedRoom(syncedRoom, Date.now());
+        }
+      )
+      .subscribe();
 
     return () => {
       clearInterval(pollId);
+      void supabase.removeChannel(rtChannel);
       channelRef.current?.close();
       channelRef.current = null;
     };
@@ -1205,8 +1257,30 @@ export default function DuelModal({
     void handleCreateOnlineRoom(true);
   };
 
-  const handleJoinOnlineRoom = async () => {
-    const code = joinCodeInput.trim().toUpperCase();
+  const loadOpenRooms = useCallback(async () => {
+    setOpenRoomsLoading(true);
+    try {
+      const res = await duelFetch('/api/duel?list=waiting');
+      if (!res.ok) {
+        setOpenRooms([]);
+        return;
+      }
+      const data = (await res.json()) as { rooms?: DuelRoom[] };
+      setOpenRooms(Array.isArray(data.rooms) ? data.rooms : []);
+    } catch {
+      setOpenRooms([]);
+    } finally {
+      setOpenRoomsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || mode !== 'online' || onlineRoom) return;
+    void loadOpenRooms();
+  }, [isOpen, mode, onlineRoom, loadOpenRooms]);
+
+  const handleJoinOnlineRoom = async (codeOverride?: string) => {
+    const code = (codeOverride ?? joinCodeInput).trim().toUpperCase();
     if (!code) {
       setOnlineError('Entrez le code de la salle.');
       return;
@@ -1237,6 +1311,29 @@ export default function DuelModal({
       }
     } catch {
       setOnlineError('Erreur réseau lors de la connexion.');
+    } finally {
+      setOnlineBusy(false);
+    }
+  };
+
+  const handleForfeitOnlineRoom = async () => {
+    if (!onlineRoom) return;
+    setOnlineBusy(true);
+    try {
+      const res = await duelFetch('/api/duel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'forfeit',
+          code: onlineRoom.code,
+          playerId,
+        }),
+      });
+      const data = (await res.json()) as { room?: DuelRoom; serverNowMs?: number };
+      if (res.ok && data.room) {
+        applySyncedRoom(data.room, data.serverNowMs);
+        channelRef.current?.postMessage({ room: data.room, serverNowMs: data.serverNowMs });
+      }
     } finally {
       setOnlineBusy(false);
     }
@@ -2498,6 +2595,70 @@ export default function DuelModal({
                               <span>{onlineError}</span>
                             </div>
                           )}
+
+                          {/* Salles ouvertes / Matchmaking rapide */}
+                          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-800/40">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <h4 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                                  Salles ouvertes (Matchmaking rapide)
+                                </h4>
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  Rejoignez un duel en attente en 1 clic sans saisir de code.
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={openRoomsLoading}
+                                onClick={() => void loadOpenRooms()}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                              >
+                                <RotateCcw className={`h-3.5 w-3.5 ${openRoomsLoading ? 'animate-spin' : ''}`} />
+                                <span>Actualiser</span>
+                              </button>
+                            </div>
+                            {openRooms.length === 0 ? (
+                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                                {openRoomsLoading
+                                  ? 'Recherche de salles en attente...'
+                                  : 'Aucune salle ouverte pour le moment. Créez une salle ci-dessus !'}
+                              </p>
+                            ) : (
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                {openRooms.map((r) => (
+                                  <div
+                                    key={r.code}
+                                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="truncate font-semibold text-slate-900 dark:text-slate-100">
+                                        {r.players[0]?.name || 'Hôte'} ·{' '}
+                                        <span className="font-mono text-sky-600 dark:text-sky-400">
+                                          {r.code}
+                                        </span>
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                        {r.format === 'quiz'
+                                          ? 'QCM'
+                                          : r.format === 'terminal'
+                                            ? 'Terminal'
+                                            : 'Frappe'}{' '}
+                                        · {r.players.length}/{r.maxPlayers} joueurs
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={onlineBusy}
+                                      onClick={() => void handleJoinOnlineRoom(r.code)}
+                                      className="shrink-0 rounded-lg bg-sky-600 px-3 py-1.5 font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                                    >
+                                      Rejoindre
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                         </>
                       ) : (
                         <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-5 space-y-4 dark:border-slate-800 dark:bg-slate-800/50">
@@ -3028,6 +3189,19 @@ export default function DuelModal({
                                 />
                               </span>
                             </div>
+                          ))}
+                          {mode === 'online' && phase === 'racing' && (
+                            <div className="flex justify-end pt-1">
+                              <button
+                                type="button"
+                                disabled={onlineBusy}
+                                onClick={() => void handleForfeitOnlineRoom()}
+                                className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
+                              >
+                                Abandonner le duel
+                              </button>
+                            </div>
+                          )}
                             <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
                               <div
                                 className={`h-full transition-all duration-150 ${

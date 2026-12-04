@@ -16,12 +16,14 @@ export type DuelFormat = 'quiz' | 'typing' | 'terminal';
 
 export interface DuelPlayerState {
   playerId: string;
+  userId?: string;
   name: string;
   completedCount: number;
   mistakes: number;
   finished: boolean;
   verified?: boolean;
   cheated?: boolean;
+  forfeited?: boolean;
   finishRank: number | null;
   elapsedMs: number | null;
   updatedAt: number;
@@ -254,6 +256,26 @@ export async function GET(req: NextRequest) {
   const auth = await getAuthenticatedClient(req);
   if ('errorResponse' in auth) return auth.errorResponse;
 
+  const listMode = req.nextUrl.searchParams.get('list');
+  if (listMode === 'waiting') {
+    const cutoffIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    const { data, error } = await auth.supabase
+      .from('duel_rooms')
+      .select('*')
+      .eq('status', 'waiting')
+      .gte('created_at', cutoffIso)
+      .order('created_at', { ascending: false })
+      .limit(10);
+
+    if (error) {
+      return NextResponse.json({ rooms: [] });
+    }
+    const rooms = (data || [])
+      .map((r) => rowToRoom(r as DuelRoomRow))
+      .filter((r) => r.players.length < r.maxPlayers);
+    return NextResponse.json({ rooms, serverNowMs: Date.now() });
+  }
+
   const code = req.nextUrl.searchParams.get('code')?.trim().toUpperCase();
   if (!code) {
     return NextResponse.json({ error: 'Code de salle manquant.' }, { status: 400 });
@@ -314,6 +336,7 @@ export async function POST(req: NextRequest) {
     const initialPlayers: DuelPlayerState[] = [
       {
         playerId,
+        userId: auth.userId,
         name: sanitizeName(body.playerName, 'Hôte'),
         completedCount: 0,
         mistakes: 0,
@@ -409,6 +432,7 @@ export async function POST(req: NextRequest) {
       }
       room.players.push({
         playerId,
+        userId: auth.userId,
         name: sanitizeName(body.playerName, `Ami ${room.players.length + 1}`),
         completedCount: 0,
         mistakes: 0,
@@ -458,6 +482,9 @@ export async function POST(req: NextRequest) {
     if (!player) {
       return NextResponse.json({ error: 'Joueur non inscrit dans cette salle.' }, { status: 404 });
     }
+    if (player.userId && player.userId !== auth.userId) {
+      return NextResponse.json({ error: 'Usurpation de joueur détectée.' }, { status: 403 });
+    }
     if (resolveTimeoutIfExpired(room, now)) {
       await saveRoomState(auth.supabase, room);
       return NextResponse.json({ room, serverNowMs: now });
@@ -491,10 +518,15 @@ export async function POST(req: NextRequest) {
     const finished = Boolean(body.finished) || completedCount >= room.questionCount;
     const verified =
       typeof body.verified === 'boolean' ? body.verified : completedCount >= room.questionCount;
-    const elapsedMs =
+    const serverElapsedMs = room.startAtMs ? Math.max(100, now - room.startAtMs) : null;
+    const rawElapsedMs =
       typeof body.elapsedMs === 'number' && body.elapsedMs >= 0
         ? Math.round(body.elapsedMs)
         : player.elapsedMs;
+    const elapsedMs =
+      serverElapsedMs !== null && rawElapsedMs !== null && rawElapsedMs < serverElapsedMs - 5000
+        ? serverElapsedMs
+        : rawElapsedMs ?? serverElapsedMs;
 
     player.completedCount = completedCount;
     player.mistakes = mistakes;
@@ -519,6 +551,31 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    await saveRoomState(auth.supabase, room);
+    return NextResponse.json({ room, serverNowMs: now });
+  }
+
+  if (action === 'forfeit') {
+    const playerId = typeof body.playerId === 'string' ? body.playerId.slice(0, 40) : '';
+    const player = room.players.find((p) => p.playerId === playerId);
+    if (!player) {
+      return NextResponse.json({ error: 'Joueur introuvable.' }, { status: 404 });
+    }
+    if (player.userId && player.userId !== auth.userId) {
+      return NextResponse.json({ error: 'Action non autorisée.' }, { status: 403 });
+    }
+    player.forfeited = true;
+    player.finished = true;
+    player.verified = false;
+    player.updatedAt = now;
+
+    const remainingActive = room.players.filter((p) => !p.forfeited && !p.cheated);
+    if (room.status === 'racing' && remainingActive.length === 1) {
+      room.winnerPlayerId = remainingActive[0].playerId;
+      room.status = 'finished';
+    } else if (room.players.every((p) => p.finished)) {
+      room.status = 'finished';
+    }
     await saveRoomState(auth.supabase, room);
     return NextResponse.json({ room, serverNowMs: now });
   }
