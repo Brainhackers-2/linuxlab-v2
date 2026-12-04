@@ -66,6 +66,7 @@ export interface AppAccessSettings {
   schedule_enabled: boolean;
   allowed_start_time: string;
   allowed_end_time: string;
+  admin_email?: string;
   updated_at?: string;
 }
 
@@ -344,6 +345,7 @@ function sanitizeAppSettings(raw: Partial<AppAccessSettings> | null | undefined)
         : DEFAULT_APP_ACCESS_SETTINGS.schedule_enabled,
     allowed_start_time: start,
     allowed_end_time: end,
+    admin_email: typeof raw.admin_email === 'string' ? raw.admin_email.trim().toLowerCase() : undefined,
     updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : undefined,
   };
 }
@@ -794,27 +796,30 @@ export async function saveAppAccessSettings(params: {
   schedule_enabled: boolean;
   allowed_start_time: string;
   allowed_end_time: string;
+  admin_email?: string;
   updated_by: string;
 }): Promise<{ settings: AppAccessSettings; savedToDb: boolean }> {
   const normalized = sanitizeAppSettings(params);
   writeCachedAppAccessSettings(normalized);
 
   const supabase = getSupabaseClient();
+  const payload: Record<string, unknown> = {
+    id: 'default',
+    visitor_discovery_seconds: normalized.visitor_discovery_seconds,
+    daily_limit_enabled: normalized.daily_limit_enabled,
+    daily_limit_seconds: normalized.daily_limit_seconds,
+    schedule_enabled: normalized.schedule_enabled,
+    allowed_start_time: normalized.allowed_start_time,
+    allowed_end_time: normalized.allowed_end_time,
+    updated_by: params.updated_by,
+  };
+  if (params.admin_email && params.admin_email.includes('@')) {
+    payload.admin_email = params.admin_email.trim().toLowerCase();
+  }
+
   const { data, error } = await supabase
     .from('app_settings')
-    .upsert(
-      {
-        id: 'default',
-        visitor_discovery_seconds: normalized.visitor_discovery_seconds,
-        daily_limit_enabled: normalized.daily_limit_enabled,
-        daily_limit_seconds: normalized.daily_limit_seconds,
-        schedule_enabled: normalized.schedule_enabled,
-        allowed_start_time: normalized.allowed_start_time,
-        allowed_end_time: normalized.allowed_end_time,
-        updated_by: params.updated_by,
-      },
-      { onConflict: 'id' }
-    )
+    .upsert(payload, { onConflict: 'id' })
     .select('*')
     .single();
 
@@ -1042,6 +1047,100 @@ export async function adminDeleteTempAccessCode(id: string): Promise<void> {
   const supabase = getSupabaseClient();
   const { error } = await supabase.from('temp_access_codes').delete().eq('id', id);
   if (error) throw error;
+}
+
+export async function adminExtendTempAccessCode(
+  tc: TempAccessCode,
+  extraMinutes: number
+): Promise<TempAccessCode> {
+  const supabase = getSupabaseClient();
+  const nextDuration = Math.min(43200, tc.duration_minutes + extraMinutes);
+  let nextExpiresAt = tc.expires_at;
+  if (tc.first_used_at) {
+    const baseMs = tc.expires_at
+      ? Math.max(Date.now(), new Date(tc.expires_at).getTime())
+      : Date.now();
+    nextExpiresAt = new Date(baseMs + extraMinutes * 60_000).toISOString();
+  }
+  const { data, error } = await supabase
+    .from('temp_access_codes')
+    .update({
+      duration_minutes: nextDuration,
+      expires_at: nextExpiresAt,
+      is_revoked: false,
+    })
+    .eq('id', tc.id)
+    .select('*')
+    .single();
+  if (error) throw error;
+  return data as TempAccessCode;
+}
+
+export interface AdminMemberDetail {
+  solvedStepIds: string[];
+  completedModules: string[];
+  exploredModuleIds: string[];
+  hasUsedRoot: boolean;
+  commandCounts: Record<string, number>;
+  dailyCommands: Record<string, number>;
+}
+
+export async function adminFetchMemberDetails(userId: string): Promise<AdminMemberDetail> {
+  const supabase = getSupabaseClient();
+  const [{ data: prog }, { data: stats }] = await Promise.all([
+    supabase.from('user_progress').select('*').eq('user_id', userId).maybeSingle(),
+    supabase.from('user_stats').select('*').eq('user_id', userId).maybeSingle(),
+  ]);
+  return {
+    solvedStepIds: sanitizeIdList(prog?.solved_step_ids, 500),
+    completedModules: sanitizeIdList(prog?.completed_modules, 100),
+    exploredModuleIds: sanitizeIdList(prog?.explored_module_ids, 100),
+    hasUsedRoot: Boolean(prog?.has_used_root),
+    commandCounts: sanitizeCommandCountMap(stats?.command_counts),
+    dailyCommands: sanitizeDailyMap(stats?.daily_commands),
+  };
+}
+
+export interface AdminAuditLog {
+  id: string;
+  admin_id: string | null;
+  action: string;
+  target_label: string;
+  details: string;
+  created_at: string;
+}
+
+export async function adminFetchAuditLogs(): Promise<AdminAuditLog[]> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from('admin_audit_logs')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(30);
+  if (error) {
+    if (isMissingSchemaError(error)) return [];
+    throw error;
+  }
+  return (data || []) as AdminAuditLog[];
+}
+
+export async function insertAdminAuditLog(params: {
+  adminId: string;
+  action: string;
+  targetLabel?: string;
+  details?: string;
+}): Promise<void> {
+  try {
+    const supabase = getSupabaseClient();
+    await supabase.from('admin_audit_logs').insert({
+      admin_id: params.adminId,
+      action: params.action.slice(0, 80),
+      target_label: (params.targetLabel || '').slice(0, 120),
+      details: (params.details || '').slice(0, 300),
+    });
+  } catch {
+    // ignore if audit table not yet created
+  }
 }
 
 export async function redeemTempAccessCode(

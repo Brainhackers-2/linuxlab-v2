@@ -26,11 +26,17 @@ import {
   Sliders,
   RotateCcw,
   KeyRound,
+  Eye,
+  Plus,
+  X,
 } from 'lucide-react';
 import {
   adminCreateTempAccessCode,
   adminDeleteMemberProfile,
   adminDeleteTempAccessCode,
+  adminExtendTempAccessCode,
+  adminFetchAuditLogs,
+  adminFetchMemberDetails,
   adminFetchMembersOverview,
   adminFetchTempAccessCodes,
   adminResetMemberDailyUsage,
@@ -47,12 +53,15 @@ import {
   generateRandomTempCode,
   getLocalDateKey,
   getSupabaseClient,
+  insertAdminAuditLog,
   insertReportLog,
   isMissingSchemaError,
   normalizeWhatsAppNumber,
   saveAppAccessSettings,
   saveReportSettings,
   sendMemberNotification,
+  type AdminAuditLog,
+  type AdminMemberDetail,
   type AdminMemberOverview,
   type MemberRankingEntry,
   type ReportFrequency,
@@ -136,6 +145,7 @@ export default function AdminDashboardView() {
   const [scheduleEnabledDraft, setScheduleEnabledDraft] = useState<boolean>(false);
   const [allowedStartDraft, setAllowedStartDraft] = useState<string>('08:00');
   const [allowedEndDraft, setAllowedEndDraft] = useState<string>('22:00');
+  const [adminEmailDraft, setAdminEmailDraft] = useState<string>('');
   const [savingAccessSettings, setSavingAccessSettings] = useState<boolean>(false);
 
   // Temporary access codes state
@@ -145,6 +155,13 @@ export default function AdminDashboardView() {
   const [tempCustomCodeDraft, setTempCustomCodeDraft] = useState('');
   const [creatingTempCode, setCreatingTempCode] = useState(false);
 
+  // Bulk approval, Member inspection & Audit logs
+  const [bulkApproving, setBulkApproving] = useState(false);
+  const [inspectedMember, setInspectedMember] = useState<AdminMemberOverview | null>(null);
+  const [inspectedDetail, setInspectedDetail] = useState<AdminMemberDetail | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
+
   const loadAllAdminData = useCallback(async () => {
     if (!isAdmin || schemaMissing) {
       setLoading(false);
@@ -152,7 +169,7 @@ export default function AdminDashboardView() {
     }
     setLoading(true);
     try {
-      const [overviewRows, rankingRows, settingsRow, logRows, accessSettingsRow, tempCodeRows] =
+      const [overviewRows, rankingRows, settingsRow, logRows, accessSettingsRow, tempCodeRows, auditRows] =
         await Promise.all([
           adminFetchMembersOverview(),
           fetchMemberRankings(),
@@ -160,12 +177,15 @@ export default function AdminDashboardView() {
           fetchReportLogs(),
           fetchAppAccessSettings(),
           adminFetchTempAccessCodes().catch(() => [] as TempAccessCode[]),
+          adminFetchAuditLogs().catch(() => [] as AdminAuditLog[]),
         ]);
       setMembers(overviewRows);
       setRankings(rankingRows);
       setReportSettings(settingsRow);
       setReportLogs(logRows);
       setTempCodes(tempCodeRows);
+      setAuditLogs(auditRows);
+      setAdminEmailDraft(accessSettingsRow.admin_email || '');
       setNowTs(Date.now());
       if (settingsRow) {
         setFreqDraft(settingsRow.frequency);
@@ -204,6 +224,28 @@ export default function AdminDashboardView() {
     });
     return () => cancelAnimationFrame(rafId);
   }, [loadAllAdminData]);
+
+  // Supabase Realtime: auto-refresh admin dashboard when requests, profiles, or temp codes change
+  useEffect(() => {
+    if (!isAdmin || schemaMissing) return;
+    const supabase = getSupabaseClient();
+    const channel = supabase
+      .channel('linuxlab-admin-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'membership_requests' }, () => {
+        void loadAllAdminData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+        void loadAllAdminData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'temp_access_codes' }, () => {
+        void adminFetchTempAccessCodes().then(setTempCodes).catch(() => {});
+      })
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [isAdmin, schemaMissing, loadAllAdminData]);
 
   const pendingMembers = useMemo(
     () => members.filter((m) => m.membership_status === 'pending'),
@@ -371,10 +413,18 @@ export default function AdminDashboardView() {
         schedule_enabled: scheduleEnabledDraft,
         allowed_start_time: allowedStartDraft || '08:00',
         allowed_end_time: allowedEndDraft || '22:00',
+        admin_email: adminEmailDraft.trim() || undefined,
         updated_by: user.id,
       });
 
+      await insertAdminAuditLog({
+        adminId: user.id,
+        action: 'update_access_settings',
+        targetLabel: adminEmailDraft.trim() || 'Paramètres globaux',
+        details: `Découverte ${discoverySec}s · Quota ${dailyLimitEnabledDraft ? dailyLimitSec + 's' : 'illimité'}`,
+      });
       await refreshAppSettings();
+      void adminFetchAuditLogs().then(setAuditLogs).catch(() => {});
 
       setStatusNotice({
         kind: 'ok',
@@ -781,10 +831,49 @@ export default function AdminDashboardView() {
       {/* SUBTAB 1: Membership Requests */}
       {subTab === 'requests' && (
         <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
               Demandes d’adhésion en attente ({pendingMembers.length})
             </h3>
+            {pendingMembers.length > 1 && (
+              <button
+                type="button"
+                disabled={bulkApproving}
+                onClick={async () => {
+                  if (!user) return;
+                  setBulkApproving(true);
+                  setStatusNotice(null);
+                  try {
+                    await Promise.all(
+                      pendingMembers.map((m) => adminReviewMembership(m.id, 'approved'))
+                    );
+                    await insertAdminAuditLog({
+                      adminId: user.id,
+                      action: 'bulk_approve',
+                      targetLabel: `${pendingMembers.length} membres`,
+                      details: 'Validation groupée des demandes en attente',
+                    });
+                    setStatusNotice({
+                      kind: 'ok',
+                      text: `${pendingMembers.length} demandes d’adhésion approuvées en une fois.`,
+                    });
+                    await loadAllAdminData();
+                    await refreshNotifications();
+                  } catch (err) {
+                    setStatusNotice({
+                      kind: 'err',
+                      text: err instanceof Error ? err.message : 'Erreur lors de la validation groupée.',
+                    });
+                  } finally {
+                    setBulkApproving(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <UserCheck className="h-3.5 w-3.5" />
+                <span>{bulkApproving ? 'Validation...' : `Tout approuver (${pendingMembers.length})`}</span>
+              </button>
+            )}
           </div>
 
           {pendingMembers.length === 0 ? (
@@ -938,15 +1027,25 @@ export default function AdminDashboardView() {
               ))}
             </div>
 
-            <div className="relative w-full sm:w-64">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filtrer nom, email, WhatsApp..."
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              />
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <div className="relative flex-1 sm:w-64 sm:flex-none">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filtrer nom, email, WhatsApp..."
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleExportWhatsAppCsv}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Exporter CSV</span>
+              </button>
             </div>
           </div>
 
@@ -1051,6 +1150,27 @@ export default function AdminDashboardView() {
                               className="rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                             >
                               {m.membership_status === 'approved' ? 'Suspendre' : 'Valider'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setInspectedMember(m);
+                                setInspectedDetail(null);
+                                setInspectLoading(true);
+                                try {
+                                  const detail = await adminFetchMemberDetails(m.id);
+                                  setInspectedDetail(detail);
+                                } catch {
+                                  // ignore
+                                } finally {
+                                  setInspectLoading(false);
+                                }
+                              }}
+                              title="Inspecter la progression de l'élève"
+                              className="inline-flex items-center gap-1 rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+                            >
+                              <Eye className="h-3 w-3" />
+                              <span>Détails</span>
                             </button>
                             <button
                               type="button"
@@ -1694,6 +1814,19 @@ export default function AdminDashboardView() {
             </div>
           </div>
 
+          <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
+            <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Email Administrateur principal (promotion automatique à l’inscription)
+            </label>
+            <input
+              type="email"
+              value={adminEmailDraft}
+              onChange={(e) => setAdminEmailDraft(e.target.value)}
+              placeholder="admin@linuxlab.sn"
+              className="w-full max-w-md rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-sky-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Note : le compte Administrateur n’est jamais bloqué par ces limites et peut augmenter les heures à tout moment.
@@ -1710,6 +1843,37 @@ export default function AdminDashboardView() {
             </button>
           </div>
         </form>
+      )}
+
+      {subTab === 'access' && auditLogs.length > 0 && (
+        <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <h4 className="mb-3 font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+            Journal d’audit Admin récent
+          </h4>
+          <div className="max-h-60 space-y-2 overflow-y-auto pr-1 text-xs">
+            {auditLogs.map((log) => (
+              <div
+                key={log.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 dark:border-slate-800 dark:bg-slate-950/50"
+              >
+                <div>
+                  <span className="font-mono text-[11px] font-bold text-sky-700 dark:text-sky-300">
+                    {log.action}
+                  </span>
+                  {log.target_label && (
+                    <span className="ml-2 font-semibold text-slate-900 dark:text-slate-100">
+                      {log.target_label}
+                    </span>
+                  )}
+                  {log.details && (
+                    <span className="ml-2 text-slate-500 dark:text-slate-400">· {log.details}</span>
+                  )}
+                </div>
+                <span className="text-[11px] text-slate-400">{formatDateFr(log.created_at)}</span>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {subTab === 'temp' && (
@@ -1899,7 +2063,64 @@ export default function AdminDashboardView() {
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <a
+                          href={buildWhatsAppWebUrl(
+                            undefined,
+                            `Bonjour ${tc.label}, voici votre accès temporaire LinuxLab (${tc.duration_minutes} min) :\nLien : ${typeof window !== 'undefined' ? window.location.origin : ''}\nCode invité : ${tc.code}`
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                          title="Partager ce code sur WhatsApp"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          <span>WhatsApp</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const updated = await adminExtendTempAccessCode(tc, 15);
+                            setTempCodes((prev) =>
+                              prev.map((item) => (item.id === tc.id ? updated : item))
+                            );
+                            if (user) {
+                              void insertAdminAuditLog({
+                                adminId: user.id,
+                                action: 'extend_temp_code',
+                                targetLabel: tc.code,
+                                details: '+15 min',
+                              });
+                            }
+                          }}
+                          className="inline-flex items-center gap-0.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+                          title="Ajouter 15 minutes"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>15m</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const updated = await adminExtendTempAccessCode(tc, 60);
+                            setTempCodes((prev) =>
+                              prev.map((item) => (item.id === tc.id ? updated : item))
+                            );
+                            if (user) {
+                              void insertAdminAuditLog({
+                                adminId: user.id,
+                                action: 'extend_temp_code',
+                                targetLabel: tc.code,
+                                details: '+1h',
+                              });
+                            }
+                          }}
+                          className="inline-flex items-center gap-0.5 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300"
+                          title="Ajouter 1 heure"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>1h</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleCopy(`temp-${tc.id}`, tc.code)}
@@ -1948,6 +2169,105 @@ export default function AdminDashboardView() {
                 })}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Member Detailed Inspection Modal */}
+      {inspectedMember && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          onClick={() => setInspectedMember(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  Fiche élève — {inspectedMember.display_name}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {inspectedMember.email || 'Sans email'} · WhatsApp : {inspectedMember.whatsapp_number || '—'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedMember(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[70vh] space-y-4 overflow-y-auto p-5 text-xs">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <p className="text-[11px] text-slate-500">Score</p>
+                  <p className="font-display text-base font-bold text-sky-600 dark:text-sky-400">
+                    {inspectedMember.score_total} pts
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <p className="text-[11px] text-slate-500">TP validés</p>
+                  <p className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                    {inspectedMember.tp_count}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <p className="text-[11px] text-slate-500">Cours finis</p>
+                  <p className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                    {inspectedMember.modules_count}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <p className="text-[11px] text-slate-500">Commandes</p>
+                  <p className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                    {inspectedMember.commands_count}
+                  </p>
+                </div>
+              </div>
+
+              {inspectLoading ? (
+                <p className="text-slate-500">Chargement des détails pédagogiques...</p>
+              ) : inspectedDetail ? (
+                <>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
+                    <p className="mb-2 font-semibold text-slate-800 dark:text-slate-200">
+                      Top commandes exécutées dans le terminal
+                    </p>
+                    {Object.keys(inspectedDetail.commandCounts).length === 0 ? (
+                      <p className="text-slate-500">Aucune commande enregistrée.</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {Object.entries(inspectedDetail.commandCounts)
+                          .sort(([, a], [, b]) => b - a)
+                          .slice(0, 10)
+                          .map(([cmd, count]) => (
+                            <span
+                              key={cmd}
+                              className="rounded-md border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                            >
+                              {cmd} <strong className="text-sky-600 dark:text-sky-400">×{count}</strong>
+                            </span>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>
+                      Passage root (`su`/`sudo`) :{' '}
+                      <strong>{inspectedDetail.hasUsedRoot ? 'Oui' : 'Non'}</strong>
+                    </span>
+                    <span>
+                      Dernière activité : <strong>{formatDateFr(inspectedMember.last_active_at)}</strong>
+                    </span>
+                  </div>
+                </>
+              ) : null}
+            </div>
           </div>
         </div>
       )}

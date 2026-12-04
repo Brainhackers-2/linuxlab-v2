@@ -248,6 +248,19 @@ create table if not exists public.temp_access_codes (
 create index if not exists idx_temp_access_codes_code
   on public.temp_access_codes (code);
 
+-- 10d. Journal d'audit des actions administrateur
+create table if not exists public.admin_audit_logs (
+  id uuid primary key default gen_random_uuid(),
+  admin_id uuid references auth.users(id) on delete set null,
+  action text not null check (char_length(action) between 1 and 80),
+  target_label text not null default '',
+  details text not null default '',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_admin_audit_logs_created
+  on public.admin_audit_logs (created_at desc);
+
 insert into public.app_settings (
   id, visitor_discovery_seconds, daily_limit_enabled, daily_limit_seconds,
   schedule_enabled, allowed_start_time, allowed_end_time
@@ -798,6 +811,7 @@ alter table public.report_settings enable row level security;
 alter table public.report_logs enable row level security;
 alter table public.app_settings enable row level security;
 alter table public.temp_access_codes enable row level security;
+alter table public.admin_audit_logs enable row level security;
 
 -- Profiles
 drop policy if exists "profiles_select_own_or_admin" on public.profiles;
@@ -920,6 +934,11 @@ create policy "app_settings_write_admin" on public.app_settings
 -- Temp Access Codes (Admin uniquement)
 drop policy if exists "temp_access_codes_admin" on public.temp_access_codes;
 create policy "temp_access_codes_admin" on public.temp_access_codes
+  for all using (public.is_admin()) with check (public.is_admin());
+
+-- Admin Audit Logs (Admin uniquement)
+drop policy if exists "admin_audit_logs_admin" on public.admin_audit_logs;
+create policy "admin_audit_logs_admin" on public.admin_audit_logs
   for all using (public.is_admin()) with check (public.is_admin());
 
 -- Permissions d'exécution RPC
