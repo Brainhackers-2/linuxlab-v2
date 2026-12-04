@@ -3189,19 +3189,6 @@ export default function DuelModal({
                                 />
                               </span>
                             </div>
-                          ))}
-                          {mode === 'online' && phase === 'racing' && (
-                            <div className="flex justify-end pt-1">
-                              <button
-                                type="button"
-                                disabled={onlineBusy}
-                                onClick={() => void handleForfeitOnlineRoom()}
-                                className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
-                              >
-                                Abandonner le duel
-                              </button>
-                            </div>
-                          )}
                             <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
                               <div
                                 className={`h-full transition-all duration-150 ${
@@ -3215,6 +3202,18 @@ export default function DuelModal({
                           </div>
                         );
                       })}
+                      {mode === 'online' && phase === 'racing' && (
+                        <div className="flex justify-end pt-1">
+                          <button
+                            type="button"
+                            disabled={onlineBusy}
+                            onClick={() => void handleForfeitOnlineRoom()}
+                            className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
+                          >
+                            Abandonner le duel
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
