@@ -120,6 +120,9 @@ export default function TopNav({
     authBusy,
     isAdmin,
     isApproved,
+    isTempAccess,
+    tempSession,
+    exitTempSession,
     visitorLimitSeconds,
     visitorRemainingSec,
     visitorExpired,
@@ -474,6 +477,31 @@ export default function TopNav({
                         {profile?.display_name?.split(' ')[0] || user.email?.split('@')[0] || 'Profil'}
                       </span>
                       <LogOut className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                    </button>
+                  </div>
+                ) : isTempAccess && tempSession ? (
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      title={`Accès temporaire (${tempSession.label}) — Temps restant : ${formatDurationCompactHms(tempSession.remainingSeconds)}`}
+                      className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap ${
+                        tempSession.remainingSeconds <= 120
+                          ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300'
+                          : 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                      }`}
+                    >
+                      <Clock className="h-3.5 w-3.5 shrink-0" />
+                      <span className="hidden xl:inline max-w-[90px] truncate font-sans">
+                        {tempSession.label}
+                      </span>
+                      <span>{formatDurationCompactHms(tempSession.remainingSeconds)}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={exitTempSession}
+                      title="Quitter la session temporaire"
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 ) : (

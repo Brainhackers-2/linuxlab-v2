@@ -341,23 +341,41 @@ export async function POST(req: NextRequest) {
   const token = authHeader.startsWith('Bearer ')
     ? authHeader.slice('Bearer '.length).trim()
     : '';
-  if (!token) {
+  const tempCode = (req.headers.get('x-temp-code') || '').trim().toUpperCase();
+
+  if (!token && !tempCode) {
     return NextResponse.json(
-      { error: 'Connectez-vous à votre compte LinuxLab pour utiliser l’assistant IA Lia.' },
+      { error: 'Connectez-vous ou activez un code temporaire pour utiliser l’assistant IA Lia.' },
       { status: 401 }
     );
   }
 
-  const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    global: { headers: { Authorization: `Bearer ${token}` } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const { data: userData, error: userErr } = await supabase.auth.getUser(token);
-  if (userErr || !userData.user) {
-    return NextResponse.json(
-      { error: 'Session expirée ou invalide. Veuillez vous reconnecter.' },
-      { status: 401 }
-    );
+  if (token) {
+    const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      global: { headers: { Authorization: `Bearer ${token}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+    if (userErr || !userData.user) {
+      return NextResponse.json(
+        { error: 'Session expirée ou invalide. Veuillez vous reconnecter.' },
+        { status: 401 }
+      );
+    }
+  } else {
+    const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: tempRes, error: tempErr } = await supabase.rpc('check_temp_access_code', {
+      p_code: tempCode,
+    });
+    const ok = Boolean((tempRes as { ok?: boolean } | null)?.ok);
+    if (tempErr || !ok) {
+      return NextResponse.json(
+        { error: 'Code temporaire expiré ou révoqué.' },
+        { status: 401 }
+      );
+    }
   }
 
   let body: { messages?: unknown; context?: unknown };

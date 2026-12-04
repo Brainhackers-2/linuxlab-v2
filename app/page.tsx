@@ -1067,12 +1067,19 @@ export default function HomePage() {
         const { getSupabaseClient } = await import('@/lib/supabase');
         const { data: sessionData } = await getSupabaseClient().auth.getSession();
         const accessToken = sessionData.session?.access_token;
+        let tempCode = '';
+        try {
+          tempCode = window.localStorage.getItem('linuxlab-temp-access-code') || '';
+        } catch {
+          // ignore
+        }
 
         const res = await fetch('/api/assistant', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+            ...(!accessToken && tempCode ? { 'X-Temp-Code': tempCode } : {}),
           },
           body: JSON.stringify({
             messages: apiMessages,

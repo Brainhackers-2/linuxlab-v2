@@ -25,12 +25,17 @@ import {
   MessageSquare,
   Sliders,
   RotateCcw,
+  KeyRound,
 } from 'lucide-react';
 import {
+  adminCreateTempAccessCode,
   adminDeleteMemberProfile,
+  adminDeleteTempAccessCode,
   adminFetchMembersOverview,
+  adminFetchTempAccessCodes,
   adminResetMemberDailyUsage,
   adminReviewMembership,
+  adminRevokeTempAccessCode,
   adminSetUserRole,
   buildWhatsAppWebUrl,
   fetchAppAccessSettings,
@@ -39,6 +44,7 @@ import {
   fetchReportSettings,
   formatDiscoveryDurationLabel,
   formatDurationCompactHms,
+  generateRandomTempCode,
   getLocalDateKey,
   getSupabaseClient,
   insertReportLog,
@@ -52,6 +58,7 @@ import {
   type ReportFrequency,
   type ReportLogEntry,
   type ReportSettings,
+  type TempAccessCode,
 } from '@/lib/supabase';
 import { useAuth } from '@/components/AuthProvider';
 import {
@@ -60,7 +67,7 @@ import {
   getFrequencyLabelFr,
 } from '@/lib/reports/pdfGenerator';
 
-type AdminSubTab = 'requests' | 'members' | 'whatsapp' | 'reports' | 'access';
+type AdminSubTab = 'requests' | 'members' | 'whatsapp' | 'reports' | 'access' | 'temp';
 
 interface WhatsAppApiResultItem {
   userId: string;
@@ -131,6 +138,13 @@ export default function AdminDashboardView() {
   const [allowedEndDraft, setAllowedEndDraft] = useState<string>('22:00');
   const [savingAccessSettings, setSavingAccessSettings] = useState<boolean>(false);
 
+  // Temporary access codes state
+  const [tempCodes, setTempCodes] = useState<TempAccessCode[]>([]);
+  const [tempLabelDraft, setTempLabelDraft] = useState('');
+  const [tempDurationMinutesDraft, setTempDurationMinutesDraft] = useState<number>(60);
+  const [tempCustomCodeDraft, setTempCustomCodeDraft] = useState('');
+  const [creatingTempCode, setCreatingTempCode] = useState(false);
+
   const loadAllAdminData = useCallback(async () => {
     if (!isAdmin || schemaMissing) {
       setLoading(false);
@@ -138,17 +152,20 @@ export default function AdminDashboardView() {
     }
     setLoading(true);
     try {
-      const [overviewRows, rankingRows, settingsRow, logRows, accessSettingsRow] = await Promise.all([
-        adminFetchMembersOverview(),
-        fetchMemberRankings(),
-        fetchReportSettings(),
-        fetchReportLogs(),
-        fetchAppAccessSettings(),
-      ]);
+      const [overviewRows, rankingRows, settingsRow, logRows, accessSettingsRow, tempCodeRows] =
+        await Promise.all([
+          adminFetchMembersOverview(),
+          fetchMemberRankings(),
+          fetchReportSettings(),
+          fetchReportLogs(),
+          fetchAppAccessSettings(),
+          adminFetchTempAccessCodes().catch(() => [] as TempAccessCode[]),
+        ]);
       setMembers(overviewRows);
       setRankings(rankingRows);
       setReportSettings(settingsRow);
       setReportLogs(logRows);
+      setTempCodes(tempCodeRows);
       setNowTs(Date.now());
       if (settingsRow) {
         setFreqDraft(settingsRow.frequency);
@@ -732,6 +749,11 @@ export default function AdminDashboardView() {
                 id: 'access',
                 label: 'Temps & Horaires',
                 icon: Sliders,
+              },
+              {
+                id: 'temp',
+                label: 'Accès temporaires',
+                icon: KeyRound,
               },
             ] as const
           ).map((item) => {
@@ -1688,6 +1710,246 @@ export default function AdminDashboardView() {
             </button>
           </div>
         </form>
+      )}
+
+      {subTab === 'temp' && (
+        <div className="space-y-5">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!user) return;
+              if (!tempLabelDraft.trim()) {
+                setStatusNotice({ kind: 'err', text: 'Saisissez le nom de l’utilisateur temporaire.' });
+                return;
+              }
+              setCreatingTempCode(true);
+              setStatusNotice(null);
+              try {
+                const created = await adminCreateTempAccessCode({
+                  label: tempLabelDraft,
+                  durationMinutes: tempDurationMinutesDraft,
+                  code: tempCustomCodeDraft || undefined,
+                  createdBy: user.id,
+                });
+                setTempCodes((prev) => [created, ...prev]);
+                setTempLabelDraft('');
+                setTempCustomCodeDraft('');
+                handleCopy(`temp-${created.id}`, created.code);
+                setStatusNotice({
+                  kind: 'ok',
+                  text: `Code temporaire ${created.code} créé pour "${created.label}" (${created.duration_minutes} min) et copié dans le presse-papier.`,
+                });
+              } catch (err) {
+                setStatusNotice({
+                  kind: 'err',
+                  text: err instanceof Error ? err.message : 'Erreur lors de la création du code.',
+                });
+              } finally {
+                setCreatingTempCode(false);
+              }
+            }}
+            className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                Créer un accès utilisateur temporaire par code
+              </h3>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Générez un code à remettre à un invité ou étudiant : le compte à rebours démarre dès sa première connexion et bloque l’application une fois le temps écoulé.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Nom / Étiquette utilisateur
+                </label>
+                <input
+                  type="text"
+                  value={tempLabelDraft}
+                  onChange={(e) => setTempLabelDraft(e.target.value)}
+                  placeholder="Ex: Moussa Diop (Atelier)"
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-sky-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Durée autorisée (en minutes)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={43200}
+                  value={tempDurationMinutesDraft}
+                  onChange={(e) =>
+                    setTempDurationMinutesDraft(Math.max(1, Number(e.target.value) || 1))
+                  }
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-sm font-bold text-slate-900 focus:border-sky-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {[
+                    { label: '15m', min: 15 },
+                    { label: '30m', min: 30 },
+                    { label: '1h', min: 60 },
+                    { label: '2h', min: 120 },
+                    { label: '24h', min: 1440 },
+                  ].map((preset) => (
+                    <button
+                      key={preset.min}
+                      type="button"
+                      onClick={() => setTempDurationMinutesDraft(preset.min)}
+                      className={`rounded border px-2 py-0.5 text-[11px] font-semibold ${
+                        tempDurationMinutesDraft === preset.min
+                          ? 'border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Code (optionnel)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={tempCustomCodeDraft}
+                    onChange={(e) => setTempCustomCodeDraft(e.target.value.toUpperCase())}
+                    placeholder="Auto (LNX-...)"
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-sm font-semibold uppercase text-slate-900 focus:border-sky-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setTempCustomCodeDraft(generateRandomTempCode())}
+                    className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    title="Générer un code"
+                  >
+                    Aléa
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={creatingTempCode}
+                className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:opacity-50"
+              >
+                <KeyRound className="h-4 w-4" />
+                <span>{creatingTempCode ? 'Création...' : 'Créer et copier le code'}</span>
+              </button>
+            </div>
+          </form>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+            <h4 className="mb-3 font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              Codes d’accès temporaires ({tempCodes.length})
+            </h4>
+            {tempCodes.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Aucun code temporaire créé pour le moment.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {tempCodes.map((tc) => {
+                  const expMs = tc.expires_at ? new Date(tc.expires_at).getTime() : null;
+                  const remSec = expMs !== null ? Math.max(0, Math.floor((expMs - nowTs) / 1000)) : null;
+                  const isExpired = expMs !== null && remSec === 0;
+                  return (
+                    <div
+                      key={tc.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-950/50"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-sm font-bold tracking-wider text-sky-700 dark:text-sky-300">
+                            {tc.code}
+                          </span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {tc.label}
+                          </span>
+                          {tc.is_revoked ? (
+                            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                              Révoqué
+                            </span>
+                          ) : isExpired ? (
+                            <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              Expiré
+                            </span>
+                          ) : tc.first_used_at ? (
+                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                              Actif · {formatDurationCompactHms(remSec || 0)} restant
+                            </span>
+                          ) : (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                              En attente ({tc.duration_minutes} min)
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Créé le {formatDateFr(tc.created_at)}
+                          {tc.first_used_at ? ` · Activé le ${formatDateFr(tc.first_used_at)}` : ''}
+                          {tc.expires_at ? ` · Expire le ${formatDateFr(tc.expires_at)}` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(`temp-${tc.id}`, tc.code)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                        >
+                          {copiedKey === `temp-${tc.id}` ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-500" />
+                              <span>Copié</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>Copier</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await adminRevokeTempAccessCode(tc.id, !tc.is_revoked);
+                            setTempCodes((prev) =>
+                              prev.map((item) =>
+                                item.id === tc.id ? { ...item, is_revoked: !tc.is_revoked } : item
+                              )
+                            );
+                          }}
+                          className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                        >
+                          {tc.is_revoked ? 'Réactiver' : 'Révoquer'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await adminDeleteTempAccessCode(tc.id);
+                            setTempCodes((prev) => prev.filter((item) => item.id !== tc.id));
+                          }}
+                          className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300"
+                          title="Supprimer ce code"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

@@ -15,6 +15,7 @@ import { AlertTriangle, RotateCcw } from 'lucide-react';
 import {
   type AppAccessSettings,
   type AppNotification,
+  checkTempAccessCode,
   DEFAULT_APP_ACCESS_SETTINGS,
   fetchMyNotifications,
   fetchMyProfile,
@@ -24,10 +25,12 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
   type MemberProfile,
+  redeemTempAccessCode,
   saveCloudProgress,
   signInWithEmailPassword,
   signOutSupabase,
   signUpMembershipRequest,
+  type TempAccessSession,
   touchLastActive,
 } from '@/lib/supabase';
 import {
@@ -65,9 +68,14 @@ export interface AuthContextValue {
   dailyUsedSeconds: number;
   dailyRemainingSeconds: number | null;
   dailyLockout: DailyLockoutReason | null;
+  tempSession: TempAccessSession | null;
+  tempExpiredMessage: string | null;
+  isTempAccess: boolean;
   isBlocked: boolean;
   isSessionEnded: boolean;
   sessionEndedMessage: string | null;
+  redeemTempCode: (code: string) => Promise<void>;
+  exitTempSession: () => void;
   clearDailyLockout: () => void;
   refreshAppSettings: () => Promise<void>;
   notifications: AppNotification[];
@@ -104,9 +112,14 @@ const AuthContext = createContext<AuthContextValue>({
   dailyUsedSeconds: 0,
   dailyRemainingSeconds: null,
   dailyLockout: null,
+  tempSession: null,
+  tempExpiredMessage: null,
+  isTempAccess: false,
   isBlocked: false,
   isSessionEnded: false,
   sessionEndedMessage: null,
+  redeemTempCode: async () => {},
+  exitTempSession: () => {},
   clearDailyLockout: () => {},
   refreshAppSettings: async () => {},
   notifications: [],
@@ -175,6 +188,10 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
   const [authBusy, setAuthBusy] = useState(false);
   const [schemaMissing, setSchemaMissing] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [tempSession, setTempSession] = useState<TempAccessSession | null>(null);
+  const [tempExpiredMessage, setTempExpiredMessage] = useState<string | null>(null);
+
+  const TEMP_CODE_STORAGE_KEY = 'linuxlab-temp-access-code';
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeSyncUidRef = useRef<string | null>(null);
@@ -185,9 +202,15 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
   );
 
   const isApproved = useMemo(
-    () => Boolean(profile && (profile.membership_status === 'approved' || profile.role === 'admin')),
-    [profile]
+    () =>
+      Boolean(
+        (profile && (profile.membership_status === 'approved' || profile.role === 'admin')) ||
+          (tempSession && tempSession.remainingSeconds > 0)
+      ),
+    [profile, tempSession]
   );
+
+  const isTempAccess = Boolean(!user && tempSession && tempSession.remainingSeconds > 0);
 
   const handleThresholdExceeded = useCallback(async () => {
     setProfile(null);
@@ -507,6 +530,120 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
     await pushSnapshotToCloud(user.id);
   }, [user, isApproved, schemaMissing, pushSnapshotToCloud]);
 
+  // Restore temporary access code on mount
+  useEffect(() => {
+    if (!authReady || user || schemaMissing) return;
+    let stored = '';
+    try {
+      stored = window.localStorage.getItem(TEMP_CODE_STORAGE_KEY) || '';
+    } catch {
+      return;
+    }
+    if (!stored) return;
+    void checkTempAccessCode(stored).then((res) => {
+      if (res.ok) {
+        setTempSession(res.session);
+        setTempExpiredMessage(null);
+      } else {
+        try {
+          window.localStorage.removeItem(TEMP_CODE_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+        setTempSession(null);
+        setTempExpiredMessage(res.error);
+      }
+    });
+  }, [authReady, user, schemaMissing]);
+
+  // Countdown & periodic server check for active temporary access code
+  useEffect(() => {
+    if (!tempSession || user) return;
+    const activeCode = tempSession.code;
+
+    const tick = setInterval(() => {
+      setTempSession((prev) => {
+        if (!prev) return null;
+        const next = prev.remainingSeconds - 1;
+        if (next <= 0) {
+          try {
+            window.localStorage.removeItem(TEMP_CODE_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+          setTempExpiredMessage(
+            'Session temporaire terminée : le temps accordé par l’administrateur est écoulé.'
+          );
+          return null;
+        }
+        return { ...prev, remainingSeconds: next };
+      });
+    }, 1000);
+
+    const serverCheck = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void checkTempAccessCode(activeCode).then((res) => {
+        if (!res.ok) {
+          try {
+            window.localStorage.removeItem(TEMP_CODE_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+          setTempSession(null);
+          setTempExpiredMessage(res.error);
+        } else {
+          setTempSession(res.session);
+        }
+      });
+    }, 15000);
+
+    return () => {
+      clearInterval(tick);
+      clearInterval(serverCheck);
+    };
+  }, [tempSession?.code, user]);
+
+  const redeemTempCode = useCallback(async (code: string) => {
+    setAuthBusy(true);
+    try {
+      const res = await redeemTempAccessCode(code);
+      if (!res.ok) {
+        throw new Error(res.error);
+      }
+      try {
+        window.localStorage.setItem(TEMP_CODE_STORAGE_KEY, res.session.code);
+      } catch {
+        // ignore
+      }
+      setTempExpiredMessage(null);
+      setTempSession(res.session);
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const exitTempSession = useCallback(() => {
+    try {
+      window.localStorage.removeItem(TEMP_CODE_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setTempSession(null);
+    setTempExpiredMessage(null);
+  }, []);
+
+  const effectiveIsBlocked = isAdmin
+    ? false
+    : isTempAccess
+      ? false
+      : isBlocked || Boolean(tempExpiredMessage);
+  const effectiveIsSessionEnded = isAdmin
+    ? false
+    : isTempAccess
+      ? false
+      : isSessionEnded || Boolean(tempExpiredMessage);
+  const effectiveSessionEndedMessage = tempExpiredMessage || sessionEndedMessage;
+
   const unreadNotificationsCount = useMemo(
     () => notifications.filter((n) => !n.is_read).length,
     [notifications]
@@ -527,13 +664,18 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
           checkingUsage,
           visitorLimitSeconds,
           visitorRemainingSec,
-          visitorExpired,
+          visitorExpired: isTempAccess ? false : visitorExpired,
           dailyUsedSeconds,
           dailyRemainingSeconds,
           dailyLockout,
-          isBlocked,
-          isSessionEnded,
-          sessionEndedMessage,
+          tempSession,
+          tempExpiredMessage,
+          isTempAccess,
+          isBlocked: effectiveIsBlocked,
+          isSessionEnded: effectiveIsSessionEnded,
+          sessionEndedMessage: effectiveSessionEndedMessage,
+          redeemTempCode,
+          exitTempSession,
           clearDailyLockout,
           refreshAppSettings,
           notifications,

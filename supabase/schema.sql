@@ -232,6 +232,22 @@ create trigger trg_app_settings_updated_at
   before update on public.app_settings
   for each row execute function public.set_updated_at();
 
+-- 10c. Codes d'accès temporaires créés par l'administrateur
+create table if not exists public.temp_access_codes (
+  id uuid primary key default gen_random_uuid(),
+  code text unique not null check (char_length(code) between 4 and 32),
+  label text not null check (char_length(label) between 1 and 80),
+  duration_minutes integer not null check (duration_minutes between 1 and 43200),
+  first_used_at timestamptz,
+  expires_at timestamptz,
+  is_revoked boolean not null default false,
+  created_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_temp_access_codes_code
+  on public.temp_access_codes (code);
+
 insert into public.app_settings (
   id, visitor_discovery_seconds, daily_limit_enabled, daily_limit_seconds,
   schedule_enabled, allowed_start_time, allowed_end_time
@@ -658,6 +674,115 @@ as $$
     to_char(now() at time zone 'UTC', 'HH24:MI') as server_hhmm;
 $$;
 
+-- 15d. RPC Codes d'accès temporaires (activation & vérification côté serveur)
+create or replace function public.redeem_temp_access_code(p_code text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_clean text;
+  v_row public.temp_access_codes%rowtype;
+  v_expires timestamptz;
+  v_rem integer;
+begin
+  v_clean := upper(trim(coalesce(p_code, '')));
+  if v_clean = '' then
+    return jsonb_build_object('ok', false, 'error', 'Veuillez saisir un code d''accès.');
+  end if;
+
+  select * into v_row
+  from public.temp_access_codes
+  where upper(code) = v_clean
+  limit 1;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Code d''accès introuvable.');
+  end if;
+
+  if v_row.is_revoked then
+    return jsonb_build_object('ok', false, 'error', 'Ce code d''accès a été révoqué par l''administrateur.');
+  end if;
+
+  if v_row.first_used_at is null then
+    v_expires := now() + make_interval(mins => v_row.duration_minutes);
+    update public.temp_access_codes
+    set first_used_at = now(),
+        expires_at = v_expires
+    where id = v_row.id;
+  else
+    v_expires := v_row.expires_at;
+  end if;
+
+  v_rem := floor(extract(epoch from (v_expires - now())))::integer;
+  if v_rem <= 0 then
+    return jsonb_build_object('ok', false, 'error', 'Ce code temporaire est expiré.');
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'code', v_row.code,
+    'label', v_row.label,
+    'duration_minutes', v_row.duration_minutes,
+    'expires_at', v_expires,
+    'remaining_seconds', v_rem
+  );
+end;
+$$;
+
+create or replace function public.check_temp_access_code(p_code text)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_clean text;
+  v_row public.temp_access_codes%rowtype;
+  v_rem integer;
+begin
+  v_clean := upper(trim(coalesce(p_code, '')));
+  if v_clean = '' then
+    return jsonb_build_object('ok', false, 'error', 'Code manquant.');
+  end if;
+
+  select * into v_row
+  from public.temp_access_codes
+  where upper(code) = v_clean
+  limit 1;
+
+  if not found or v_row.is_revoked then
+    return jsonb_build_object('ok', false, 'error', 'Code invalide ou révoqué.');
+  end if;
+
+  if v_row.expires_at is null then
+    return jsonb_build_object(
+      'ok', true,
+      'code', v_row.code,
+      'label', v_row.label,
+      'duration_minutes', v_row.duration_minutes,
+      'remaining_seconds', v_row.duration_minutes * 60
+    );
+  end if;
+
+  v_rem := floor(extract(epoch from (v_row.expires_at - now())))::integer;
+  if v_rem <= 0 then
+    return jsonb_build_object('ok', false, 'error', 'Temps d''accès temporaire écoulé.');
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'code', v_row.code,
+    'label', v_row.label,
+    'duration_minutes', v_row.duration_minutes,
+    'expires_at', v_row.expires_at,
+    'remaining_seconds', v_rem
+  );
+end;
+$$;
+
 -- ============================================================================
 -- 16. ROW LEVEL SECURITY (RLS)
 -- ============================================================================
@@ -672,6 +797,7 @@ alter table public.duel_rooms enable row level security;
 alter table public.report_settings enable row level security;
 alter table public.report_logs enable row level security;
 alter table public.app_settings enable row level security;
+alter table public.temp_access_codes enable row level security;
 
 -- Profiles
 drop policy if exists "profiles_select_own_or_admin" on public.profiles;
@@ -791,6 +917,11 @@ drop policy if exists "app_settings_write_admin" on public.app_settings;
 create policy "app_settings_write_admin" on public.app_settings
   for all using (public.is_admin()) with check (public.is_admin());
 
+-- Temp Access Codes (Admin uniquement)
+drop policy if exists "temp_access_codes_admin" on public.temp_access_codes;
+create policy "temp_access_codes_admin" on public.temp_access_codes
+  for all using (public.is_admin()) with check (public.is_admin());
+
 -- Permissions d'exécution RPC
 grant execute on function public.admin_review_membership(uuid, text, text) to authenticated;
 grant execute on function public.get_member_rankings() to authenticated;
@@ -798,6 +929,8 @@ grant execute on function public.admin_get_members_overview() to authenticated;
 grant execute on function public.increment_my_daily_usage(text, integer) to authenticated;
 grant execute on function public.admin_reset_member_daily_usage(uuid) to authenticated;
 grant execute on function public.get_server_time_info() to anon, authenticated;
+grant execute on function public.redeem_temp_access_code(text) to anon, authenticated;
+grant execute on function public.check_temp_access_code(text) to anon, authenticated;
 
 -- ============================================================================
 -- 17. RATTRAPAGE UTILISATEURS EXISTANTS & PROMOTION ADMIN

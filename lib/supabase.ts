@@ -948,6 +948,179 @@ export async function submitSupabaseLeaderboardScore(params: {
   }
 }
 
+export interface TempAccessCode {
+  id: string;
+  code: string;
+  label: string;
+  duration_minutes: number;
+  first_used_at: string | null;
+  expires_at: string | null;
+  is_revoked: boolean;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface TempAccessSession {
+  code: string;
+  label: string;
+  durationMinutes: number;
+  remainingSeconds: number;
+  expiresAt?: string;
+}
+
+export function generateRandomTempCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 6; i++) {
+    suffix += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `LNX-${suffix}`;
+}
+
+export async function adminFetchTempAccessCodes(): Promise<TempAccessCode[]> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from('temp_access_codes')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error) {
+    if (isMissingSchemaError(error)) return [];
+    throw error;
+  }
+  return (data || []) as TempAccessCode[];
+}
+
+export async function adminCreateTempAccessCode(params: {
+  label: string;
+  durationMinutes: number;
+  code?: string;
+  createdBy: string;
+}): Promise<TempAccessCode> {
+  const supabase = getSupabaseClient();
+  const cleanLabel = params.label.trim().slice(0, 80) || 'Utilisateur temporaire';
+  const durationMinutes = Math.min(43200, Math.max(1, Math.floor(params.durationMinutes)));
+  const cleanCode = (params.code?.trim() || generateRandomTempCode())
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 32);
+
+  if (cleanCode.length < 4) {
+    throw new Error('Le code doit contenir au moins 4 caractères (lettres/chiffres).');
+  }
+
+  const { data, error } = await supabase
+    .from('temp_access_codes')
+    .insert({
+      code: cleanCode,
+      label: cleanLabel,
+      duration_minutes: durationMinutes,
+      created_by: params.createdBy,
+    })
+    .select('*')
+    .single();
+
+  if (error) {
+    if (error.code === '23505') {
+      throw new Error(`Le code "${cleanCode}" existe déjà. Choisissez un autre code.`);
+    }
+    throw error;
+  }
+  return data as TempAccessCode;
+}
+
+export async function adminRevokeTempAccessCode(id: string, revoked: boolean): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase
+    .from('temp_access_codes')
+    .update({ is_revoked: revoked })
+    .eq('id', id);
+  if (error) throw error;
+}
+
+export async function adminDeleteTempAccessCode(id: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase.from('temp_access_codes').delete().eq('id', id);
+  if (error) throw error;
+}
+
+export async function redeemTempAccessCode(
+  code: string
+): Promise<{ ok: true; session: TempAccessSession } | { ok: false; error: string }> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc('redeem_temp_access_code', {
+    p_code: code.trim().toUpperCase(),
+  });
+  if (error) {
+    return {
+      ok: false,
+      error: isMissingSchemaError(error)
+        ? 'Exécutez d’abord le SQL temp_access_codes dans Supabase.'
+        : error.message || 'Impossible de vérifier le code.',
+    };
+  }
+  const res = data as {
+    ok?: boolean;
+    error?: string;
+    code?: string;
+    label?: string;
+    duration_minutes?: number;
+    expires_at?: string;
+    remaining_seconds?: number;
+  } | null;
+
+  if (!res || !res.ok || !res.code) {
+    return { ok: false, error: res?.error || 'Code invalide ou expiré.' };
+  }
+
+  return {
+    ok: true,
+    session: {
+      code: res.code,
+      label: res.label || 'Invité',
+      durationMinutes: Number(res.duration_minutes || 60),
+      remainingSeconds: Math.max(0, Number(res.remaining_seconds || 0)),
+      expiresAt: res.expires_at,
+    },
+  };
+}
+
+export async function checkTempAccessCode(
+  code: string
+): Promise<{ ok: true; session: TempAccessSession } | { ok: false; error: string }> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc('check_temp_access_code', {
+    p_code: code.trim().toUpperCase(),
+  });
+  if (error) {
+    return { ok: false, error: error.message || 'Erreur de vérification.' };
+  }
+  const res = data as {
+    ok?: boolean;
+    error?: string;
+    code?: string;
+    label?: string;
+    duration_minutes?: number;
+    expires_at?: string;
+    remaining_seconds?: number;
+  } | null;
+
+  if (!res || !res.ok || !res.code) {
+    return { ok: false, error: res?.error || 'Code expiré ou révoqué.' };
+  }
+
+  return {
+    ok: true,
+    session: {
+      code: res.code,
+      label: res.label || 'Invité',
+      durationMinutes: Number(res.duration_minutes || 60),
+      remainingSeconds: Math.max(0, Number(res.remaining_seconds || 0)),
+      expiresAt: res.expires_at,
+    },
+  };
+}
+
 export async function fetchSupabaseLeaderboard(
   period: LeaderboardPeriod
 ): Promise<GlobalLeaderboardEntry[]> {
