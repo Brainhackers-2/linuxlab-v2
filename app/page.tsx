@@ -1553,10 +1553,10 @@ export default function HomePage() {
                 ? 'Assistant IA bloqué pendant la compétition (Anti-triche)'
                 : 'Demander à Lia (Ctrl+Shift+L)'
             }
-            className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold text-white shadow-lg transition-transform sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm ${
+            className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-semibold text-white shadow-xl transition-all sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm ${
               isCompetitionActive
                 ? 'cursor-not-allowed border-rose-700 bg-rose-900/95 opacity-90'
-                : 'border-slate-800 bg-slate-900 hover:-translate-y-0.5 hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700'
+                : 'border-sky-500/40 bg-gradient-to-r from-slate-900 via-slate-900 to-sky-950 shadow-sky-950/25 hover:-translate-y-0.5 hover:border-sky-400/70 hover:shadow-sky-500/20 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:from-slate-800 dark:to-sky-950'
             }`}
           >
             {isCompetitionActive ? (
