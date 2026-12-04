@@ -13,6 +13,10 @@ import {
   AlertCircle,
   ShieldAlert,
   Lock,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import type { DailyDifficulty } from '@/lib/data/dailyChallenge';
@@ -196,6 +200,41 @@ function SafeMessageRenderer({
   );
 }
 
+interface BrowserSpeechRecognitionEvent {
+  resultIndex: number;
+  results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }>;
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((ev: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+function stripMarkdownForSpeech(text: string): string {
+  return text
+    .replace(/```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g, (_m, code: string) => {
+      const trimmed = code.trim();
+      if (trimmed.length <= 90 && !trimmed.includes('\n')) {
+        return `. Commande : ${trimmed}. `;
+      }
+      return '. Voici un exemple de commande affiché dans le terminal. ';
+    })
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/^#{1,4}\s+/gm, '')
+    .replace(/^\s*[-*]\s+/gm, '')
+    .replace(/\n{2,}/g, '. ')
+    .replace(/\n/g, ', ')
+    .trim();
+}
+
 export default function AssistantPanel({
   isOpen,
   onClose,
@@ -209,8 +248,144 @@ export default function AssistantPanel({
   onRunInTerminal,
 }: AssistantPanelProps) {
   const [input, setInput] = useState('');
+  const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(true);
+  const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const lastSpokenMsgIdRef = useRef<string | null>(null);
+  const prevLoadingRef = useRef<boolean>(false);
+
+  const speakText = React.useCallback((rawText: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const clean = stripMarkdownForSpeech(rawText);
+    if (!clean) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(clean);
+    utterance.lang = 'fr-FR';
+    utterance.rate = 1.03;
+    const voices = window.speechSynthesis.getVoices();
+    const frVoice = voices.find((v) => v.lang.toLowerCase().startsWith('fr'));
+    if (frVoice) utterance.voice = frVoice;
+    utterance.onstart = () => setIsSpeaking(true);
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => setIsSpeaking(false);
+    window.speechSynthesis.speak(utterance);
+  }, []);
+
+  const stopSpeaking = React.useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+  }, []);
+
+  const stopListening = React.useCallback(() => {
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    setIsListening(false);
+  }, []);
+
+  const toggleListening = () => {
+    if (loading || competitionLocked) return;
+    setVoiceNotice(null);
+
+    if (isListening) {
+      stopListening();
+      return;
+    }
+
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as {
+      SpeechRecognition?: new () => BrowserSpeechRecognition;
+      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
+    };
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setVoiceNotice(
+        'La reconnaissance vocale n’est pas supportée par ce navigateur (utilisez Chrome, Edge ou Safari).'
+      );
+      return;
+    }
+
+    stopSpeaking();
+    const rec = new SpeechRec();
+    rec.lang = 'fr-FR';
+    rec.continuous = false;
+    rec.interimResults = true;
+
+    let finalTranscript = '';
+
+    rec.onresult = (ev) => {
+      let interim = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        const text = res[0]?.transcript || '';
+        if (res.isFinal) {
+          finalTranscript += (finalTranscript ? ' ' : '') + text.trim();
+        } else {
+          interim += text;
+        }
+      }
+      const combined = (finalTranscript + (interim ? ' ' + interim : '')).trim();
+      setInput(combined);
+    };
+
+    rec.onerror = (ev) => {
+      setIsListening(false);
+      if (ev.error === 'not-allowed') {
+        setVoiceNotice('Accès au microphone refusé. Autorisez le micro dans votre navigateur.');
+      } else if (ev.error && ev.error !== 'no-speech' && ev.error !== 'aborted') {
+        setVoiceNotice('Erreur micro : réessayez de parler clairement.');
+      }
+    };
+
+    rec.onend = () => {
+      setIsListening(false);
+      const toSend = finalTranscript.trim();
+      if (toSend && !competitionLocked) {
+        setInput('');
+        setVoiceOutputEnabled(true);
+        onSendMessage(toSend);
+      }
+    };
+
+    recognitionRef.current = rec;
+    try {
+      rec.start();
+      setIsListening(true);
+    } catch {
+      setIsListening(false);
+      setVoiceNotice('Impossible de démarrer le microphone.');
+    }
+  };
+
+  // Auto-speak new Lia reply when voiceOutputEnabled is active
+  useEffect(() => {
+    const justFinishedLoading = prevLoadingRef.current && !loading;
+    prevLoadingRef.current = loading;
+    if (!isOpen || !voiceOutputEnabled || !justFinishedLoading) return;
+    const last = messages[messages.length - 1];
+    if (last && last.role === 'assistant' && last.id !== 'lia-welcome') {
+      if (lastSpokenMsgIdRef.current !== last.id) {
+        lastSpokenMsgIdRef.current = last.id;
+        speakText(last.content);
+      }
+    }
+  }, [loading, isOpen, voiceOutputEnabled, messages, speakText]);
+
+  // Cleanup voice when panel closes
+  useEffect(() => {
+    if (!isOpen) {
+      stopListening();
+      stopSpeaking();
+    }
+  }, [isOpen, stopListening, stopSpeaking]);
 
   useEffect(() => {
     if (listRef.current) {
@@ -298,6 +473,35 @@ export default function AssistantPanel({
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isSpeaking) {
+                      stopSpeaking();
+                    } else {
+                      setVoiceOutputEnabled((v) => !v);
+                    }
+                  }}
+                  className={`inline-flex h-9 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors ${
+                    voiceOutputEnabled
+                      ? 'bg-sky-50 text-sky-700 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-300'
+                      : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200'
+                  }`}
+                  title={
+                    isSpeaking
+                      ? 'Arrêter la lecture vocale'
+                      : voiceOutputEnabled
+                        ? 'Réponse vocale activée (cliquer pour couper)'
+                        : 'Activer la réponse vocale de Lia'
+                  }
+                >
+                  {voiceOutputEnabled ? (
+                    <Volume2 className={`h-4 w-4 ${isSpeaking ? 'animate-pulse text-sky-500' : ''}`} />
+                  ) : (
+                    <VolumeX className="h-4 w-4" />
+                  )}
+                  <span className="hidden sm:inline">{isSpeaking ? 'Stop' : 'Voix'}</span>
+                </button>
                 <kbd className="hidden sm:inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
                   Ctrl+K
                 </kbd>
@@ -359,6 +563,19 @@ export default function AssistantPanel({
                 </div>
               )}
 
+              {voiceNotice && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+                  <span>{voiceNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceNotice(null)}
+                    className="text-amber-700 hover:underline dark:text-amber-300"
+                  >
+                    OK
+                  </button>
+                </div>
+              )}
+
               {errorMsg && (
                 <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
@@ -412,6 +629,20 @@ export default function AssistantPanel({
                 }
                 className="min-w-0 flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-base text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 sm:px-3.5 sm:py-2.5 sm:text-sm dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-800"
               />
+              <button
+                type="button"
+                disabled={loading || competitionLocked}
+                onClick={toggleListening}
+                title={isListening ? 'Arrêter la dictée vocale' : 'Parler à Lia au micro'}
+                aria-label={isListening ? 'Arrêter la dictée vocale' : 'Parler à Lia au micro'}
+                className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors disabled:cursor-not-allowed disabled:opacity-50 sm:h-10 sm:w-10 ${
+                  isListening
+                    ? 'animate-pulse border-rose-500 bg-rose-600 text-white hover:bg-rose-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-500'
+                }`}
+              >
+                {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+              </button>
               <button
                 type="submit"
                 disabled={loading || competitionLocked || !input.trim()}
