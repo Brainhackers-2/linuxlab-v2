@@ -6,17 +6,17 @@ import { usePWAInstall } from '@/hooks/usePWAInstall';
 
 export default function PWAInstallButton() {
   const { canInstallNative, showIOSGuide, isInstalled, triggerInstall } = usePWAInstall();
-  const [iosModalOpen, setIosModalOpen] = useState(false);
+  const [guideModalOpen, setGuideModalOpen] = useState(false);
 
-  if (isInstalled || (!canInstallNative && !showIOSGuide)) {
+  if (isInstalled) {
     return null;
   }
 
   const handleClick = () => {
     if (canInstallNative) {
       void triggerInstall();
-    } else if (showIOSGuide) {
-      setIosModalOpen(true);
+    } else {
+      setGuideModalOpen(true);
     }
   };
 
@@ -33,13 +33,13 @@ export default function PWAInstallButton() {
         <span className="hidden lg:inline">Installer</span>
       </button>
 
-      {iosModalOpen && (
+      {guideModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="ios-install-title"
-          onClick={() => setIosModalOpen(false)}
+          aria-labelledby="pwa-install-title"
+          onClick={() => setGuideModalOpen(false)}
         >
           <div
             className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
@@ -52,19 +52,21 @@ export default function PWAInstallButton() {
                 </span>
                 <div>
                   <h2
-                    id="ios-install-title"
+                    id="pwa-install-title"
                     className="font-display text-base font-bold text-slate-900 dark:text-slate-100"
                   >
-                    Installer LinuxLab sur iPhone / iPad
+                    {showIOSGuide
+                      ? 'Installer LinuxLab sur iPhone / iPad'
+                      : 'Installer l’application LinuxLab'}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Mode plein écran sans barre d&apos;adresse
+                    Mode application plein écran (PWA)
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setIosModalOpen(false)}
+                onClick={() => setGuideModalOpen(false)}
                 aria-label="Fermer les instructions d'installation"
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >
@@ -72,39 +74,63 @@ export default function PWAInstallButton() {
               </button>
             </div>
 
-            <ol className="mt-4 space-y-3 text-sm text-slate-700 dark:text-slate-300">
-              <li className="flex items-start gap-2.5">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                  1
-                </span>
-                <span className="leading-snug">
-                  Appuyez sur l&apos;icône <Share className="mx-0.5 inline h-4 w-4 text-sky-600 dark:text-sky-400" />{' '}
-                  <strong>Partager</strong> dans la barre Safari.
-                </span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                  2
-                </span>
-                <span className="leading-snug">
-                  Faites défiler et choisissez{' '}
-                  <PlusSquare className="mx-0.5 inline h-4 w-4 text-sky-600 dark:text-sky-400" />{' '}
-                  <strong>Sur l&apos;écran d&apos;accueil</strong>.
-                </span>
-              </li>
-              <li className="flex items-start gap-2.5">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                  3
-                </span>
-                <span className="leading-snug">
-                  Touchez <strong>Ajouter</strong> en haut à droite pour lancer LinuxLab en application autonome.
-                </span>
-              </li>
-            </ol>
+            {showIOSGuide ? (
+              <ol className="mt-4 space-y-3 text-sm text-slate-700 dark:text-slate-300">
+                <li className="flex items-start gap-2.5">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                    1
+                  </span>
+                  <span className="leading-snug">
+                    Appuyez sur l&apos;icône <Share className="mx-0.5 inline h-4 w-4 text-sky-600 dark:text-sky-400" />{' '}
+                    <strong>Partager</strong> dans la barre Safari.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                    2
+                  </span>
+                  <span className="leading-snug">
+                    Faites défiler et choisissez{' '}
+                    <PlusSquare className="mx-0.5 inline h-4 w-4 text-sky-600 dark:text-sky-400" />{' '}
+                    <strong>Sur l&apos;écran d&apos;accueil</strong>.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                    3
+                  </span>
+                  <span className="leading-snug">
+                    Touchez <strong>Ajouter</strong> en haut à droite pour lancer LinuxLab en application autonome.
+                  </span>
+                </li>
+              </ol>
+            ) : (
+              <ol className="mt-4 space-y-3 text-sm text-slate-700 dark:text-slate-300">
+                <li className="flex items-start gap-2.5">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                    1
+                  </span>
+                  <span className="leading-snug">
+                    <strong>Sur PC (Chrome / Edge)</strong> : cliquez sur l’icône{' '}
+                    <Download className="mx-0.5 inline h-4 w-4 text-sky-600 dark:text-sky-400" />{' '}
+                    dans la barre d’adresse en haut à droite, puis sur <strong>Installer</strong>.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2.5">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                    2
+                  </span>
+                  <span className="leading-snug">
+                    <strong>Sur Android (Chrome)</strong> : ouvrez le menu <strong>⋮</strong> en haut à droite et touchez{' '}
+                    <strong>Ajouter à l’écran d’accueil</strong> / <strong>Installer l’application</strong>.
+                  </span>
+                </li>
+              </ol>
+            )}
 
             <button
               type="button"
-              onClick={() => setIosModalOpen(false)}
+              onClick={() => setGuideModalOpen(false)}
               className="mt-5 w-full rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-sky-700"
             >
               Compris
